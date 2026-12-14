@@ -411,7 +411,7 @@ class SwitchServiceTest(SwitchTestBase):
             row["version"]
             for row in self.rows("SELECT version FROM schema_migrations")
         ]
-        self.assertIn(5, versions)
+        self.assertIn(8, versions)
         columns = {
             row["name"]
             for row in self.rows("PRAGMA table_info(history_route)")
@@ -421,7 +421,7 @@ class SwitchServiceTest(SwitchTestBase):
             {"platform", "writer", "batch_id", "activated_at"},
         )
 
-    def test_0005_moves_singleton_route_to_platform_row(self):
+    def test_0008_moves_singleton_route_to_platform_row(self):
         migrations = (
             Path(__file__).resolve().parents[1]
             / "src"
@@ -438,7 +438,7 @@ class SwitchServiceTest(SwitchTestBase):
                 ") VALUES(1, 'legacy', 'b-old', 1800000000)"
             )
             for statement in split_sql_statements(
-                (migrations / "0005_history_route_platform.sql").read_text(
+                (migrations / "0008_history_route_platform.sql").read_text(
                     encoding="utf-8"
                 )
             ):

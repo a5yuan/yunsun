@@ -12,7 +12,7 @@
   列入 ``unrecognized`` 待核实，不猜、不导入。
 
 表结构由 ``src/storage/migrations/0003_history.sql`` /
-``0005_history_route_platform.sql`` 提供，必须经
+``0008_history_route_platform.sql`` 提供，必须经
 :meth:`WorkspaceStore.prepare` 应用，不绕开 YS-08 的锁、备份与版本校验。
 """
 from __future__ import annotations
@@ -422,7 +422,7 @@ class HistoryMigration:
                 ).fetchall()
             }
             if "platform" not in columns:
-                # 0005 之前只有一行全局路由，且 A 切片从未写入。
+                # 0008 之前只有一行全局路由，且 A 切片从未写入。
                 return _legacy_route(name)
             row = connection.execute(
                 "SELECT platform, writer, batch_id, activated_at "
@@ -673,7 +673,7 @@ class HistoryMigration:
                         (batch,),
                     ).rowcount
                     if deleted_occurrences == 0:
-                        # 兼容 0005 之前 stage 出来的旧候选：没有批次列，
+                        # 兼容 0008 之前 stage 出来的旧候选：没有批次列，
                         # 只能在批次仍等于当前源快照时按文件位置删。
                         scan = self._scan()
                         if scan.batch_id == batch and not scan.errors:

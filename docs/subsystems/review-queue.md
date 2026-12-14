@@ -67,7 +67,7 @@
   `unrecognized` 待核实，不猜、不导入；孤立 tracking 项、未知状态和损坏
   文件同样阻断 `can_switch`。
 - **stage 幂等**：经 `WorkspaceStore.prepare()` 应用 `0003_history.sql` 与
-  `0005_history_route_platform.sql`，在一个 `BEGIN IMMEDIATE` 事务里整体
+  `0008_history_route_platform.sql`，在一个 `BEGIN IMMEDIATE` 事务里整体
   替换 `jobs` / `job_occurrences` / `job_reviews` 候选区，重复 stage 同一批
   的岗位数、出现次数和状态一致。`job_occurrences.batch_id` 记录候选批次，
   `discard` 只按这个标记删；任何路由行存在后 stage 拒绝覆盖。
@@ -124,7 +124,7 @@ FastAPI / 浏览器。
 | `src/review_service.py` | 历史读取 / 复核状态的服务层（YS-06），不依赖 HTTP |
 | `src/history_migration.py` | YS-09：检查、候选区导入、activate / rollback / discard 与路由 |
 | `src/storage/migrations/0003_history.sql` | YS-09-A：`jobs` / `job_occurrences` / `job_reviews` / 初始路由表 |
-| `src/storage/migrations/0005_history_route_platform.sql` | YS-09-B：路由改按 `platform`，occurrence 增加 `batch_id` |
+| `src/storage/migrations/0008_history_route_platform.sql` | YS-09-B：路由改按 `platform`，occurrence 增加 `batch_id` |
 | `server/app.py` | `track_key`、`_job_files`、`_find_job`、`_with_browser`、`/api/focus`、`/api/greet` |
 | `src/adapters/boss.py` | `click_card`：Vue 点击优先，DOM 兜底（`/api/focus` 调用） |
 | `output/{platform}/tracking.json` | 状态库（不入库），BOSS 为 `output/boss/tracking.json` |

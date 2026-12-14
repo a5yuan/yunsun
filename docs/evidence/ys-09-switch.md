@@ -87,10 +87,10 @@ scripts/run_tests.py tests.test_ys09_switch tests.test_ys09_history_migration -v
 - 切换后 `set_tracking` 返回 `WRITER_LEGACY_DISABLED`，tracking 文件散列不变；
   `list_tracking` 仍可读；rollback 后旧写入恢复。
 - rollback 保留切换后新增岗位/复核记录，重启后路由仍是 `legacy`。
-- discard 只删候选，源文件保留；兼容 0005 之前没有 `batch_id` 的候选。
+- discard 只删候选，源文件保留；兼容 0008 之前没有 `batch_id` 的候选。
 - 两个平台同一批 activate；rollback 只影响指定平台。
 - 四条新 API 路由：activate / rollback / route / discard 的成功与 409 分支。
-- `0005` 把旧单行路由迁到 `boss` 平台行，并给 occurrence 补 `batch_id`。
+- `0008` 把旧单行路由迁到 `boss` 平台行，并给 occurrence 补 `batch_id`。
 
 ## 6. 边界
 
