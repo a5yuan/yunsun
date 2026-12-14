@@ -7,9 +7,11 @@
 - `src/storage/migrations/NNN_*.sql`：发行包内的有序迁移清单。
 - `scripts/check_ys08.py`：`prepare` / `status` / `restore` 三个 CLI 入口。
 
-不负责：岗位/复核/目标等业务表设计（YS-09、YS-10 另立工单）、岗位导入、
-配置/密钥/登录资料/简历原件的存储、统计 JSONL 的恢复。工作台库只是新的
-SQLite 事实存储入口，不改变旧用例的写入方（ADR-0020 决策 10、13）。
+不负责：岗位/复核等业务表设计（YS-09 另立工单）、岗位导入、
+配置/密钥/登录资料/简历原件的存储、统计 JSONL 的恢复。目标表
+（`goals` / `goal_versions`）由 YS-10 的 `0002_goals.sql` 建立，读写入口见
+[goals.md](goals.md)。工作台库只是新的 SQLite 事实存储入口，不改变旧用例的
+写入方（ADR-0020 决策 10、13）。
 
 ## 不变量
 
@@ -49,6 +51,7 @@ src.app_paths + Python 标准库（sqlite3 / hashlib / json / pathlib）
 |---|---|
 | `src/storage/workspace_store.py` | `WorkspaceStore.prepare()` / `status()` / `restore()`，锁、迁移、备份、恢复 |
 | `src/storage/migrations/0001_workspace_baseline.sql` | 只创建 `schema_migrations`，不建业务表 |
+| `src/storage/migrations/0002_goals.sql` | YS-10：`goals` 与 `goal_versions`（硬条件历史） |
 | `scripts/check_ys08.py` | `prepare` / `status` / `restore <backup_id> [--force]` |
 | `tests/test_ys08_workspace_store.py` | 空库、并发、故障注入、恢复与哨兵测试 |
 

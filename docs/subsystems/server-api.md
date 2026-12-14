@@ -53,6 +53,9 @@ webui → /api, /ws（HTTP/WS，不 import Python）
 | GET / POST | `/api/config` | 浏览器路径、输出目录 |
 | GET / POST | `/api/start-params` | 运行参数持久化（白名单，含 `speed`: `slow` / `normal` / `fast`、`site` 平台）。**按平台分段存**：`config.yaml` 的 `start_params` 是 `{boss: {...}, xhs: {...}, ...}`；GET/POST 用 query `platform` 指定平台，GET 不传用默认平台，POST 缺省时回退到 body 里的 `platform` / `site`。旧单段格式读到时按 `site` 迁移一次 |
 | POST | `/api/start-params/reset` | 重置某平台为默认（query `platform`，不传用默认平台） |
+| GET / POST | `/api/goals` | 目标列表 / 创建；字段见 [goals.md](goals.md)。旧用户没有目标时返回空数组，不强制补填，也不读写 `config.yaml` |
+| PATCH | `/api/goals/{id}` | 编辑目标；硬条件变化不带 `confirm:true` 返回 `NEED_CONFIRM`，确认后 `version+1`；暂停/恢复不改版本；未知 id 404 |
+| GET | `/api/goals/{id}/versions` | 硬条件历史（版本倒序） |
 | GET | `/api/cities` | 城市列表（缓存优先） |
 | POST | `/api/cities/refresh` | 页内 fetch `city.json` |
 | POST | `/api/start` / `stop` / `pause` / `resume` | 任务控制；start 返回 `task_id`（`site` 或别名 `platform` 指定平台），其余可用 `task_id` 指定目标任务，缺省为当前任务 |
