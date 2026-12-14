@@ -3,7 +3,7 @@
  *
  * `hint` 只给整页左侧分组导航用；弹窗里的横向 tab 只用 `label`。
  */
-export type SettingsTabKey = "model" | "resume" | "prompt" | "email";
+export type SettingsTabKey = "model" | "resume" | "prompt" | "email" | "window";
 
 export interface SettingsTab {
   key: SettingsTabKey;
@@ -16,4 +16,5 @@ export const settingsTabs: SettingsTab[] = [
   { key: "resume", label: "简历", hint: "简历库与匹配关键词" },
   { key: "prompt", label: "提示词", hint: "评分与开场白模板" },
   { key: "email", label: "邮件", hint: "发件账号与作品附件" },
+  { key: "window", label: "窗口", hint: "关窗行为与托盘文案" },
 ];

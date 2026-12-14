@@ -17,6 +17,7 @@ import { GlassSelect, GlassCheckbox, GlassTag } from "@/ui";
 import EmailSettingsPanel from "@/components/EmailSettingsPanel.vue";
 import type { SettingsTabKey } from "@/components/settingsTabs";
 import { resumeApi } from "@/api";
+import { runtimeApi, type CloseBehavior, type RuntimeState } from "@/api";
 import {
   api,
   AiValidationError,
@@ -627,11 +628,88 @@ async function reload() {
     loadConfig(),
     loadResumes(),
     loadPrompts(),
+    loadWindow(),
     emailRef.value?.reload() ?? Promise.resolve(),
   ]);
 }
 
 defineExpose({ reload });
+
+// ── 窗口与托盘（YS-14）─────────────────────────────────────────────
+const closeBehaviorOptions: { value: CloseBehavior; label: string }[] = [
+  { value: "ask", label: "每次询问" },
+  { value: "tray", label: "留在托盘" },
+  { value: "quit", label: "彻底退出" },
+];
+
+const closeBehaviorSaved = ref<CloseBehavior>("ask");
+const closeBehaviorDraft = ref<CloseBehavior>("ask");
+const windowError = ref<{ code: string; detail: string } | null>(null);
+const windowSaving = ref(false);
+const windowNote = ref("");
+const runtimeSnapshot = ref<RuntimeState | null>(null);
+
+const closeBehaviorHint = computed(() => {
+  const v = closeBehaviorDraft.value;
+  if (v === "tray") return "关窗即收进托盘，已经授权的计划仍可能在后台继续运行。";
+  if (v === "quit") return "关窗就走停止流程：先保存进度，再结束运行。";
+  return "每次关窗都弹三选：留在托盘 / 彻底退出 / 取消。";
+});
+
+/** 托盘菜单文案：只展示，不真调托盘。已暂停时换「查看并恢复」。 */
+const trayMenuPreview = computed(() => {
+  const paused = !!runtimeSnapshot.value?.paused;
+  return [
+    { label: "打开工作台", hint: "显示窗口并加载快照" },
+    {
+      label: paused ? "查看并恢复" : "全部暂停",
+      hint: paused ? "打开工作台展示暂停范围" : "暂停后新的外部动作不会启动",
+    },
+    { label: "彻底退出", hint: "走停止流程，最多等十秒" },
+  ];
+});
+
+/** 悬停提示只给运行数与待确认数，不带任何内容。 */
+const trayTooltipPreview = computed(() => {
+  const s = runtimeSnapshot.value;
+  const running = typeof s?.inflight === "number" ? `${s.inflight} 步` : "数量未知";
+  const pending = typeof s?.pending === "number" ? `${s.pending} 项` : "数量未知";
+  return `云隼 · 运行中 ${running} · 待确认 ${pending}`;
+});
+
+async function loadWindow() {
+  const reply = await runtimeApi.state();
+  if (reply && reply.ok === false) {
+    runtimeSnapshot.value = null;
+    windowError.value = { code: reply.code, detail: reply.detail };
+    return;
+  }
+  runtimeSnapshot.value = reply as RuntimeState;
+  windowError.value = null;
+  const behavior = (reply as RuntimeState).close_behavior || "ask";
+  closeBehaviorSaved.value = behavior;
+  closeBehaviorDraft.value = behavior;
+}
+
+async function saveCloseBehavior() {
+  if (windowSaving.value) return;
+  windowSaving.value = true;
+  windowNote.value = "";
+  try {
+    const reply = await runtimeApi.setCloseBehavior(closeBehaviorDraft.value);
+    if (reply && reply.ok === false) {
+      windowNote.value = `保存失败（${reply.code}）：${reply.detail}`;
+      return;
+    }
+    closeBehaviorSaved.value = closeBehaviorDraft.value;
+    windowNote.value = closeBehaviorDraft.value === "ask"
+      ? "已保存：下次关窗仍会询问。"
+      : "已保存：下次关窗不再询问。";
+    emit("saved");
+  } finally {
+    windowSaving.value = false;
+  }
+}
 </script>
 
 <template>
@@ -1090,5 +1168,69 @@ defineExpose({ reload });
   <!-- 邮件：凭据 + 作品附件。两块各存各的（ADR-0010） -->
   <section v-show="props.tab === 'email'">
     <EmailSettingsPanel ref="emailRef" @saved="emit('saved')" />
+  </section>
+
+  <!-- 窗口与托盘（YS-14）：关窗行为可从「记住的选择」改回每次询问 -->
+  <section v-show="props.tab === 'window'" class="space-y-4" data-testid="window-settings">
+    <h3 class="text-sm font-semibold text-fg">窗口与托盘</h3>
+    <p class="text-[11px] text-fg-subtle leading-relaxed">
+      托盘菜单由桌面外壳渲染：这里只做文案与偏好设置，界面不真调托盘。
+    </p>
+
+    <p v-if="windowError" class="text-xs text-rose-500" role="alert" data-testid="window-error">
+      读不到运行状态（{{ windowError.code }}）：{{ windowError.detail }}
+    </p>
+
+    <div class="space-y-2">
+      <label class="field-label">关窗行为</label>
+      <div class="flex flex-wrap gap-2">
+        <button
+          v-for="opt in closeBehaviorOptions"
+          :key="opt.value"
+          type="button"
+          class="text-xs px-3 py-1.5 rounded-full border transition-colors"
+          :class="
+            closeBehaviorDraft === opt.value
+              ? 'border-brand/50 bg-brand/10 text-fg'
+              : 'border-bg-border text-fg-muted hover:text-fg'
+          "
+          :data-testid="'close-behavior-' + opt.value"
+          :aria-pressed="closeBehaviorDraft === opt.value"
+          @click="closeBehaviorDraft = opt.value"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
+      <p class="text-[11px] text-fg-subtle">{{ closeBehaviorHint }}</p>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="btn-primary !py-1.5 !px-4 text-xs"
+          data-testid="close-behavior-save"
+          :disabled="windowSaving || closeBehaviorDraft === closeBehaviorSaved"
+          @click="saveCloseBehavior"
+        >
+          {{ windowSaving ? "保存中…" : "保存关窗行为" }}
+        </button>
+        <span v-if="windowNote" class="text-[11px] text-fg-muted" data-testid="close-behavior-note">
+          {{ windowNote }}
+        </span>
+      </div>
+    </div>
+
+    <div class="space-y-2">
+      <label class="field-label">托盘菜单（预览）</label>
+      <ul class="text-xs text-fg-muted space-y-1" data-testid="tray-menu-preview">
+        <li v-for="item in trayMenuPreview" :key="item.label">
+          {{ item.label }}<span class="text-fg-subtle"> — {{ item.hint }}</span>
+        </li>
+      </ul>
+      <p class="text-[11px] text-fg-subtle" data-testid="tray-tooltip-preview">
+        悬停提示：{{ trayTooltipPreview }}
+      </p>
+      <p class="text-[11px] text-fg-subtle leading-relaxed">
+        提示里只出现运行数与待确认数：不显示联系人、简历和邮件内容。
+      </p>
+    </div>
   </section>
 </template>
