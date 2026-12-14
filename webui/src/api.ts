@@ -874,3 +874,121 @@ export const resumeApi = {
       { method: "POST", body: JSON.stringify({ path, text }) },
     ),
 };
+
+// ---- 岗位与复核历史：导入 / 核对 / 切换（YS-09，ADR-0020 决策 10、13）----
+//
+// 这些接口的失败**不抛 HTTP 异常**：后端把 `SOURCE_CHANGED` / `DIFF_BLOCKED`
+// 这类错误码放在 4xx 的 `{ok:false, error, detail}` 里，界面必须原样显示错误码
+// 和下一步，而不是一句「409 Conflict」。只有连不上本地服务时抛。
+
+export type HistoryWriter = "legacy" | "sqlite";
+
+/** 一条差异：按平台 + 稳定键定位，`source` 是源文件、`target` 是候选区。 */
+export interface HistoryDiff {
+  platform?: string;
+  source_id?: string;
+  file?: string;
+  field?: string;
+  source?: unknown;
+  target?: unknown;
+  [k: string]: unknown;
+}
+
+export interface HistoryFileRow {
+  file?: string;
+  kind?: string;
+  platform?: string;
+  count?: number;
+  [k: string]: unknown;
+}
+
+/** `GET /api/history/inspect` 的只读清单。`can_switch` 由后端算，前端不自行推断。 */
+export interface HistoryInspectReport {
+  batch_id: string;
+  writer: HistoryWriter;
+  checked_at: number;
+  can_switch: boolean;
+  platforms: string[];
+  files: HistoryFileRow[];
+  jobs: number;
+  unrecognized: unknown[];
+  diffs: HistoryDiff[];
+  [k: string]: unknown;
+}
+
+export interface HistoryRoute {
+  platform: string;
+  writer: HistoryWriter;
+  batch_id: string;
+  activated_at: number;
+}
+
+export interface HistoryFailure {
+  ok: false;
+  error: string;
+  detail?: string;
+}
+
+export type HistoryInspectResponse = { ok: true; report: HistoryInspectReport } | HistoryFailure;
+/** `staged` 按契约是文件列表；老桩给数字也认，界面只显示条数。 */
+export type HistoryStageResponse = { ok: true; staged: string[] | number; jobs: number } | HistoryFailure;
+export type HistoryActivateResponse = { ok: true; route: HistoryRoute } | HistoryFailure;
+export type HistoryRollbackResponse = { ok: true; route: HistoryRoute } | HistoryFailure;
+export type HistoryDiscardResponse = { ok: true; discarded?: number | string[] } | HistoryFailure;
+export type HistoryRouteResponse = { ok: true; route: HistoryRoute } | HistoryFailure;
+
+async function historyFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await reachableFetch(url, init);
+  } catch {
+    throw new Error("连接中断，历史操作没有生效");
+  }
+  const data = await res.json().catch(() => null);
+  if (data && typeof data === "object") {
+    // 接口还没落地的老后端只给 FastAPI 的 `{"detail":"Not Found"}`：
+    // 补一个显式错误码，别让界面显示「UNKNOWN」。
+    if (!("ok" in data) && !("error" in data)) {
+      const detail = (data as { detail?: unknown }).detail;
+      return {
+        ok: false,
+        error: `HTTP_${res.status}`,
+        detail: typeof detail === "string" ? detail : "",
+      } as T;
+    }
+    return data as T;
+  }
+  return {
+    ok: false,
+    error: `HTTP_${res.status}`,
+    detail: `${res.status} ${res.statusText}`,
+  } as T;
+}
+
+export const historyApi = {
+  inspect: () => historyFetch<HistoryInspectResponse>("/api/history/inspect"),
+  stage: (batchId: string) =>
+    historyFetch<HistoryStageResponse>("/api/history/stage", {
+      method: "POST",
+      body: JSON.stringify({ batch_id: batchId }),
+    }),
+  activate: (batchId: string) =>
+    historyFetch<HistoryActivateResponse>("/api/history/activate", {
+      method: "POST",
+      body: JSON.stringify({ batch_id: batchId }),
+    }),
+  rollback: (platform: string) =>
+    historyFetch<HistoryRollbackResponse>("/api/history/rollback", {
+      method: "POST",
+      body: JSON.stringify({ platform }),
+    }),
+  discard: (batchId: string) =>
+    historyFetch<HistoryDiscardResponse>("/api/history/discard", {
+      method: "POST",
+      body: JSON.stringify({ batch_id: batchId }),
+    }),
+  getRoute: (platform: string) =>
+    historyFetch<HistoryRouteResponse>(
+      "/api/history/route?platform=" + encodeURIComponent(platform),
+    ),
+};
