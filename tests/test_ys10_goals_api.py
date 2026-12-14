@@ -306,7 +306,12 @@ class GoalsApiTest(unittest.TestCase):
                     "SELECT version FROM schema_migrations ORDER BY version"
                 )
             ]
-        self.assertEqual(versions, [1, 2])
+        # 升级后版本清单等于发行包内全部迁移（YS-11 起包含 0004_tasks）。
+        expected = sorted(
+            migration.version
+            for migration in workspace_store.load_migrations()
+        )
+        self.assertEqual(versions, expected)
         self.assertEqual(len(list((self.data / "backups").glob("*.sqlite3"))), 1)
 
         goal = self.create_ok()
