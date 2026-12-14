@@ -29,6 +29,7 @@ POST /api/workbench/batches {"request_id":"b100","action":"enqueue","job_ids":[.
 5 个待核实：skipped / NEEDS_VERIFICATION
 85 个干净：done / ENQUEUED
 同 request_id 同内容重放：replayed=true，workbench_items 仍 100，批次头仍 1
+同一集合换提交顺序：仍 replayed=true，不误报 REQUEST_CONFLICT
 同 request_id 换一个 job_id：409 REQUEST_CONFLICT，原 100 条不变
 未知岗位：failed / NOT_FOUND（明细落库，回放仍可见）
 pending 占用：skipped / CLAIM_PENDING
@@ -63,7 +64,7 @@ pending 占用：skipped / CLAIM_PENDING
 ```text
 python -m pytest tests/test_ys27_acceptance.py tests/test_ys27_migrations.py \
   tests/test_ys27_workbench.py -q
-# 22 passed
+# 23 passed
 
 python -m pytest tests/test_ys14_shell_ui.py tests/test_ys23_discovery_ui.py \
   tests/test_ys24_library_ui.py tests/test_ys26_ui_detail.py -q
@@ -73,6 +74,19 @@ python scripts/run_tests.py
 # Ran 1217 tests ... OK (skipped=9)
 # node --test 158 个 JS 用例通过
 # tests.test_update_api 子进程 OK
+```
+
+再把当前 `feat/yunsun-workspace`（含 Echo R11 工作台 UI）放进临时
+worktree，并拷入本单两条验收测试后做集成回归：
+
+```text
+python -m pytest tests/test_ys27_acceptance.py tests/test_ys27_migrations.py \
+  tests/test_ys27_workbench.py tests/test_ys27_workbench_ui.py -q
+# 31 passed
+
+python scripts/run_tests.py
+# Ran 1226 tests ... OK (skipped=9)
+# node --test 158 个 JS 用例通过
 ```
 
 ## 四张证据图重拍

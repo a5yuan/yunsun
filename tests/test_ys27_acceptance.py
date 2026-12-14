@@ -230,6 +230,28 @@ class WorkbenchAcceptanceTest(unittest.TestCase):
             100,
         )
 
+    def test_same_request_set_in_different_order_replays(self):
+        for job_id in ("job-order-a", "job-order-b", "job-order-c"):
+            self.add_job(job_id)
+
+        first = self.post_batch(
+            "b-order", "favorite", ["job-order-c", "job-order-a", "job-order-b"]
+        )
+        reordered = self.post_batch(
+            "b-order", "favorite", ["job-order-a", "job-order-b", "job-order-c"]
+        )
+
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertFalse(first.json()["replayed"])
+        self.assertEqual(reordered.status_code, 200, reordered.text)
+        self.assertTrue(reordered.json()["replayed"])
+        self.assertEqual(
+            self.scalar(
+                "SELECT COUNT(*) FROM workbench_items WHERE request_id = 'b-order'"
+            ),
+            3,
+        )
+
     def test_unknown_job_and_pending_claim_have_per_item_reasons(self):
         self.add_job("job-known")
         unknown = self.post_batch(
