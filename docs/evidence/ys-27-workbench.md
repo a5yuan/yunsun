@@ -77,6 +77,8 @@ submitted total 10 claims 5
 ```
 
 回放不新增批次头，也不更新 100 条明细；`submitted` 与占用数量保持不变。
+同一集合以相反顺序重发仍返回 `replayed=true`：冻结与比较都使用排序后的
+`job_ids`，集合变化才是冲突（`tests/test_ys27_workbench.py` 覆盖）。
 
 ### 同号异内容 → 409
 
