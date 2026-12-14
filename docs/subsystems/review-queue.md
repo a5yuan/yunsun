@@ -22,6 +22,21 @@
 - **focus / greet 按平台执行**：请求体可带 `platform`，优先于岗位记录的 `platform`；不传时行为不变。浏览器连接、标签页归属和卡片点击都取该平台的适配器。目标平台浏览器没启动时返回「<平台> 尚未启动，先跑一次采集」。
 - **页面默认读最新文件，可切换历史文件**：`/api/results` 不带参数时取排序后的第一个 `jobs_*.json`；带 `date=<文件名>` 时取匹配文件。
 
+## 服务边界（YS-06）
+
+历史读取与复核写入已收进 `src/review_service.py`，路由只做参数校验和响应包装：
+
+| 服务函数 | 旧路由 | 说明 |
+|---|---|---|
+| `list_results(platform, date=None, output_dir=None)` | `GET /api/results` | 平台解析、文件选择、`read_error` 判定都在服务里；`date` 未命中仍取最新文件 |
+| `list_tracking(platform)` | `GET /api/tracking` | 直接返回键到记录的映射 |
+| `set_tracking(platform, security_id, encrypt_job_id, status, note)` | `POST /api/tracking` | `track_key` 主键、状态校验、写盘失败都收敛为 `{ok:false,error}` |
+
+- 服务不依赖 HTTP / WebSocket / 窗口 / 模型；助手停掉后脚本或测试仍可直接调用。
+- 历史岗位只读 `jobs_*.json`；复核状态只经 `get_runtime(platform).tracker` 读写，复用 runtime 的锁，不双写。
+- 不触发沟通 / 发送，`drafted` 不转 `submitted`。
+- 路由保留旧字段与状态码：`jobs/file/files`、`ok/record/error`；未知平台在 `/api/results` 仍先 `_require_platform` 再进服务（避免 `load_config` 建垃圾目录）。
+
 ## 依赖方向
 
 ```
@@ -31,11 +46,13 @@ webui/src/pages/ReviewPage.vue
     /api/ai/plan, /api/ai/screen, /api/ai/fill, /api/ai/greeting,
     /api/email/preview, /api/email/send, /api/email/status, /api/email/settings
 server/review.html → 同一批接口（旧版，待删除）
-server/app.py → src.runtime, src.tracking, src.core.browser, src.utils.browser_behavior, src.config
+server/app.py → src.review_service, src.runtime, src.tracking, src.core.browser,
+                src.utils.browser_behavior, src.config
+src.review_service → src.config, src.runtime, src.tracking（server.tracer 仅在函数内延迟 import）
 src.tracking → src.config（延迟 import）
 ```
 
-`src/tracking.py` 不依赖 FastAPI / 浏览器。
+`src/review_service.py` 与 `src/tracking.py` 都不依赖 FastAPI / 浏览器。
 
 ## 关键文件
 
@@ -46,6 +63,7 @@ src.tracking → src.config（延迟 import）
 | `webui/src/utils/reviewApi.ts` | 复核页接口封装与类型 |
 | `server/review.html` | 旧独立复核页（仍可用，验收后删除） |
 | `src/tracking.py` | `Tracker`：读 / 写 `tracking.json` |
+| `src/review_service.py` | 历史读取 / 复核状态的服务层（YS-06），不依赖 HTTP |
 | `server/app.py` | `track_key`、`_job_files`、`_find_job`、`_with_browser`、`/api/focus`、`/api/greet` |
 | `src/adapters/boss.py` | `click_card`：Vue 点击优先，DOM 兜底（`/api/focus` 调用） |
 | `output/{platform}/tracking.json` | 状态库（不入库），BOSS 为 `output/boss/tracking.json` |
