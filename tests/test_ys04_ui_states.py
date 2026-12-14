@@ -41,13 +41,17 @@ import { createPinia } from 'pinia';
 import { useEngine } from '@/stores/engine';
 import { useNav } from '@/composables/useNav';
 import JobsPage from '@/pages/JobsPage.vue';
+import ActionDialog from '@/components/ActionDialog.vue';
 import '@/ui/tokens/glass.css';
 import '@/style.css';
 export { api } from '@/api';
-const app = createApp(JobsPage).use(createPinia());
+const pinia = createPinia();
+const app = createApp(JobsPage).use(pinia);
 export const engine = useEngine();
 export const nav = useNav();
 export const mount = () => app.mount('#app');
+// 全局未登录弹窗是独立组件；测试里按真实结构挂到第二个容器上（同一个 pinia）
+export const mountDialog = () => createApp(ActionDialog).use(pinia).mount('#dialog');
 export const state = () => document.body.innerText;
 """
 
@@ -91,7 +95,7 @@ def page_at(bundle, offline=False):
     browser, payload = bundle
     with browser.new_context(offline=offline, viewport={'width': 1180, 'height': 760}) as context:
         page = context.new_page()
-        page.set_content('<div id="app"></div>')
+        page.set_content('<div id="app"></div><div id="dialog"></div>')
         page.add_style_tag(content=payload['css'])
         page.add_script_tag(content=payload['code'])
         page.evaluate("""() => {
@@ -215,9 +219,15 @@ def check_login_waiting(page, self):
     page.wait_for_timeout(50)
     text = page.inner_text('body')
     self.assertIn('当前平台还没登录，采集正在等待', text)
-    self.assertIn('已登录，继续', text)
+    # R1 遗留的双层重复：弹窗开着时页面提示条只解释，不再摆第二个同名按钮
+    self.assertEqual(page.get_by_role('button', name='已登录，继续').count(), 0)
     for bad in ('已保存', '已启动', '已登录成功'):
         self.assertNotIn(bad, text)
+
+    # 真实弹窗挂上来之后，动作只在弹窗里出现一份
+    page.evaluate("() => { ys04.mountDialog(); }")
+    page.wait_for_timeout(50)
+    self.assertEqual(page.get_by_role('button', name='已登录，继续').count(), 1)
 
     # 仍等待登录：提示留着，不谎称成功
     page.evaluate("""() => {
@@ -231,13 +241,15 @@ def check_login_waiting(page, self):
     self.assertEqual(page.evaluate('acks.length'), 1)
     self.assertEqual(page.evaluate('acks[0][0]'), '')
 
-    # 登录完成（pending_action 消失）：提示条自己退场
+    # 登录完成（pending_action 消失，等同收到 WS 状态更新）：两处都自己退场
     page.evaluate("""() => {
-      ys04.api.getStatus = async () => ({ running: true, state: 'running', progress: {},
-                                          pending_action: null });
+      const t = ys04.engine.tasks['t1'];
+      t.pendingAction = null;
+      t.running = false;
+      t.state = 'running';
     }""")
-    page.get_by_role('button', name='已登录，继续').click()
-    page.wait_for_timeout(50)
+    # 弹窗有收起过渡，等它真的从可见文本里消失
+    page.wait_for_timeout(400)
     self.assertNotIn('当前平台还没登录，采集正在等待', page.inner_text('body'))
 
 
