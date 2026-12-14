@@ -2,7 +2,7 @@
 
 [需求总表](../roadmap/agent-backlog.md) · [架构决策](../adr/0020-goal-driven-workspace.md)
 
-进度（2026-12-14）：YS-01、YS-02、YS-03、YS-04、YS-05、YS-06、YS-08、YS-10 已完成；YS-09、YS-11、YS-12、YS-13、YS-15、YS-26 完成最小可验收切片（各有回归测试与证据）。全部合入 `feat/yunsun-workspace`。已知 GAP：YS-11 输入指纹不含步骤参数、YS-12 真接口暂不回传邮件预览字段、YS-26 整单仍被 YS-15/23/24 阻塞、YS-15/11/13 的 GUI 后置。截图在 `docs/screenshots/ui-audit-2026-12-14/`。
+进度（2026-12-14）：YS-01、YS-02、YS-03、YS-04、YS-05、YS-06、YS-08、YS-10 已完成；YS-09、YS-11、YS-12、YS-13、YS-15、YS-26 完成最小可验收切片；YS-14、YS-23、YS-24 完成 A 切片（14 托盘/退出、23 BOSS 单来源、24 本地检索）。全部合入 `feat/yunsun-workspace`。已知 GAP：YS-11 输入指纹不含步骤参数、YS-12 真接口暂不回传邮件预览字段、YS-14 完整恢复矩阵/真实托盘、YS-23 真实采集与第二来源、YS-27 未开工。截图在 `docs/screenshots/ui-audit-2026-12-14/`。
 
 新增接口、结构与 SQL 为设计草案。按总表前置依赖派单，执行共用完成条件，隔离假数据。P0 不依赖 SQLite。
 
