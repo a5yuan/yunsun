@@ -29,6 +29,9 @@ python scripts/ui_evidence.py --no-build # 复用 server/static（仍起真窗�
 | `APPDATA` | pywebview 的 localStorage 与 WebView2 缓存（不隔离的话「首次使用」标记会沿用上一次运行） |
 
 假数据只用 `zhangsan@example.com` / `张三` / `C:/Users/demo/...`，公司名带「（虚构）」。
+假配置里还放了一条假简历（`C:/Users/demo/resume.md`，标签「示例简历A」），
+好让目标卡能显示「简历 resume.md」——路径在隔离机器上不存在也没关系，行上会标
+`exists:false`，要证明的只是「简历随目标存下来了」。
 不真实采集、不投递、不发邮件；启动前只杀监听 8848 / 9333 的旧实例（单实例锁是
 会话级命名 mutex，不杀新窗口起不来）。
 
@@ -45,23 +48,36 @@ python scripts/ui_evidence.py --no-build # 复用 server/static（仍起真窗�
 | `ys-04-offline.png` | YS-04 | CDP `Network.emulateNetworkConditions(offline)` 后点「刷新」→「连接中断，本次未能刷新」+「重新读取」；不出现任何「没有岗位」式结论 |
 | `ys-04-login.png` | YS-04 | 未登录 → 弹窗里恰好**一个**「已登录，继续」；岗位页提示条降级为纯说明（R1 的双层重复已修）；不出现「已保存 / 已启动 / 已登录成功」 |
 | `ys-06-review.png` | YS-06 | 复核队列读到假岗位（列表与详情都是示例公司、示例邮箱）；可选，失败只记录不冒充 |
-| `ys-10-goal-card.png` | YS-10 | 操作页顶部有目标卡片：当前目标 / 岗位 / 城市 / 平台 / 工作方式 / 状态 / 版本 1，旁有「编辑」「暂停」；不出现「目标读取失败」 |
+| `ys-10-goal-card.png` | YS-10 | 操作页顶部有目标卡片：当前目标 / 岗位 / 城市 / 平台 / 工作方式 / 简历 / 状态 / 版本 1，旁有「编辑」「暂停」；不出现「目标读取失败」 |
 | `ys-10-confirm-version.png` | YS-10 | 改城市杭州→上海后点「保存」→ 弹「确认修改硬条件」，差异 `城市 杭州 → 上海` + 「将产生版本 2（当前 1）。取消不写库。」；不出现「目标未保存」 |
 
 登录等待的**状态**是用 CDP 注入 Pinia store（`ensureTask` + `pendingAction`）造出来的，
 因为真跑一次登录失效必须连目标站点、发真实请求——违反「零外发」。注入之后走的仍是
 真实的 `ActionDialog` / `JobsPage` 组件和真实 WebView2 渲染；图里不含真实账号。
 
-## YS-10 的接口口径：真接口优先，桩要写进日志
+## YS-10 的接口口径：现在是**真接口**联调，桩只是兜底
 
-目标接口（`/api/goals`）在后端分支 `legion/charlie-r3` 合并之前不存在。脚本先
-`GET /api/goals` 探一下：
+目标接口 `/api/goals` 已经随 `legion/charlie-r3` 合进主分支，所以 YS-10 这两张图
+**走的是真接口**：卡片上的「将当前条件保存为目标」发真 `POST /api/goals`，写进隔离
+目录的 `workspace.sqlite3`，再从真 `GET /api/goals` 读回渲染。脚本开头会探一次：
 
-- 就绪 → 走真实接口：点卡片上的「将当前条件保存为目标」，由后端建目标；
-- 未就绪 → 把 `window.fetch` 里 `/api/goals` 换成桩，日志打印
-  「`/api/goals` 未就绪（后端未合并）：改为 window.fetch 桩，仅验证前端渲染」。
+```python
+# scripts/ui_evidence.py: goals_api_ready()
+GET http://127.0.0.1:8848/api/goals      # 只读探测，3 秒超时，不改任何状态
+```
 
-两种情况画面都是真 WebView2 渲染，差别只在数据来源，且**写在日志里**，不冒充联调。
+日志会明确写走的是哪条路，复核时看这一行就能判定证据性质：
+
+```text
+[16:34:03] [state] /api/goals 就绪：走真实接口（点卡片上的「将当前条件保存为目标」）
+```
+
+**桩回退**只在后端未合并时发生（比如单独 checkout 前端分支跑证据）：那时日志是
+`/api/goals 未就绪（后端未合并）：改为 window.fetch 桩，仅验证前端渲染`，
+那种情况下这两张图**不是联调证据**，只能说明渲染。桩与真后端的语义必须一致：
+`hard_conditions` 在桩里也是**整对象替换**（`body.hard_conditions ?? current.hard_conditions`），
+不许比后端宽松——R3 的桩写的是浅合并，正好把「只改城市丢字段」这个 bug 盖住了。
+
 页面本身是 `v-show` 保活的，GoalCard 只在启动时取一次数，所以脚本走界面上真有的两个
 入口（读失败时的「重新读取」、无目标时的「将当前条件保存为目标」），不靠切页重挂载。
 
@@ -81,7 +97,54 @@ R2 的 `ys-04-offline.png` 里页面说「连接中断」，顶栏却写「已�
   `test_indicator_flips_when_a_real_request_cannot_reach_backend`（走真实 `api` 封装，
   fetch 抛错即改口，恢复后改回）。
 
-## 实际输出（2026-12-14 R3 复拍，exit 0）
+## 实际输出（2026-12-14 R4 复拍，exit 0）
+
+```text
+[16:33:28] 隔离目录：D:\tmp\bh-evidence-r4
+[16:33:28] 截图目录：…\docs\screenshots\ui-audit-2026-12-14
+[16:33:29] [build] npm run build（webui → server/static）
+[16:33:43] [build] ok → server/static
+[16:33:43] 启动：D:\桌面\AI项目\boss-helper\.venv\Scripts\python.exe run_gui.py
+[16:33:48] [ok] CDP 已就绪，WebView2 页面已加载
+[shot] ys-03-risk-notice.png
+[16:33:52] [state] 风险告知已接受，应出现首次向导
+[shot] ys-03-wizard.png
+[16:33:54] [state] 岗位页：空列表
+[shot] ys-04-empty.png
+[16:33:55] [state] 岗位页：断网刷新
+[shot] ys-04-offline.png
+[16:33:59] [state] 假岗位已写入并读取成功
+[16:33:59] [state] 未登录等待（注入 store 状态，走真实组件渲染，不启动真实任务）
+[shot] ys-04-login.png
+[16:34:02] [state] 复核队列
+[shot] ys-06-review.png
+[16:34:03] [state] /api/goals 就绪：走真实接口（点卡片上的「将当前条件保存为目标」）
+[shot] ys-10-goal-card.png       ← 当前目标「前端开发 / 杭州 / 版本 1 / 简历 resume.md」
+[shot] ys-10-confirm-version.png ← 「城市 杭州 → 上海」「将产生版本 2（当前 1）」
+[16:34:07] [done] 截图：ys-03-risk-notice.png, ys-03-wizard.png, ys-04-empty.png,
+           ys-04-login.png, ys-04-offline.png, ys-06-review.png,
+           ys-10-confirm-version.png, ys-10-goal-card.png
+```
+
+同一个隔离目录里的真库（`data/workspace.sqlite3`）能核到这一步真的写进去了：
+
+```bash
+python - <<'EOF'
+import sqlite3, json
+c = sqlite3.connect('D:/tmp/bh-evidence-r4/data/workspace.sqlite3')
+print([dict(zip(('hard_conditions','resume_path','version'), r))
+       for r in c.execute('select hard_conditions, resume_path, version from goals')])
+EOF
+# → hard_conditions = {"city":"杭州","platform":"boss","work_mode":"keyword"},
+#   resume_path = C:/Users/demo/resume.md, version = 1
+```
+
+一次失败要记下来：首跑在 `ys-04-empty` 断言处遇上 `WebSocketTimeoutException:
+Connection timed out`（CDP 连接 30 秒无响应），但 `page-text.txt` 里页面文案其实是对的
+——是窗口被系统挂起那一帧的偶发，重跑同一条命令就过了。看到这个异常先重跑一次，
+别急着判断前端坏了。
+
+## 上一次输出（R3 复拍，桩渲染，留档对照）
 
 ```text
 [15:50:51] 隔离目录：D:/tmp/bh-evidence-1214-155051

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, nextTick } from "vue";
 import type { StartParams } from "@/api";
-import { api } from "@/api";
+import { api, defaultResumePath } from "@/api";
 import { useEngine } from "@/stores/engine";
 import { GlassDialog } from "@/ui";
 
@@ -13,6 +13,11 @@ const supportsCity = computed(() => platform.value?.supports_city !== false);
 const query = ref(engine.params.query || "");
 const city = ref(engine.params.city_name || "");
 const keyword = ref(platform.value?.requires_keyword_search || engine.params.keyword_search);
+/**
+ * 「只看这个城市」：默认**不勾**。自由文本里的城市只是普通筛选字段，
+ * 只有用户明确勾了且城市非空，才写进 `hard_conditions.city`（本单 P0-2）。
+ */
+const onlyCity = ref(false);
 const input = ref<HTMLInputElement>();
 const skipped = ref(false);
 const invalid = ref(false);
@@ -66,18 +71,23 @@ function confirm() {
 }
 
 async function createGoal(params: StartParams) {
+  // 硬条件只写用户明确要的：平台 / 工作方式是目标的范围，城市必须显式勾选；
+  // 不能因为城市输入框里有字就自动变成「限制项」（否则每改一次都要确认并增版）。
+  const hard: Record<string, unknown> = {
+    platform: params.site,
+    work_mode: params.keyword_search ? "keyword" : "manual",
+  };
+  if (onlyCity.value && (params.city_name || "").trim()) hard.city = params.city_name;
   try {
+    const resumePath = await defaultResumePath();
     const res = await api.createGoal({
       title: params.query.trim(),
       platform: params.site,
       city: params.city_name || null,
       query: params.query.trim(),
       work_mode: params.keyword_search ? "keyword" : "manual",
-      hard_conditions: {
-        city: params.city_name || null,
-        platform: params.site,
-        work_mode: params.keyword_search ? "keyword" : "manual",
-      },
+      resume_path: resumePath,
+      hard_conditions: hard,
     });
     if (!res.ok || !res.goal) throw new Error(res.error || "目标未保存");
     createdGoalId.value = res.goal.id;
@@ -117,7 +127,12 @@ async function start(once = false) {
     const id = await engine.start(params);
     if (!current()) return;
     if (id) emit("done");
-    else message.value = `${once ? '参数未保存' : '参数已保存'}，启动失败。${engine._startError || '请检查当前任务后重试。'}`;
+    else if (createdGoalId.value) {
+      // 目标已经建成：只能说「尚未开始」，不能说「参数已保存」就完事（P0-4）
+      message.value = `目标已保存，尚未开始。${engine._startError || '请检查当前任务后重试。'}`;
+    } else {
+      message.value = `${once ? '参数未保存' : '参数已保存'}，启动失败。${engine._startError || '请检查当前任务后重试。'}`;
+    }
   } finally {
     busy.value = false;
   }
@@ -140,6 +155,9 @@ async function start(once = false) {
           <input v-model="city" list="intent-cities" placeholder="例如：杭州" />
           <datalist id="intent-cities"><option v-for="c in engine.cities" :key="c.value" :value="c.label" /></datalist>
         </label>
+        <label v-if="supportsCity">
+          <input v-model="onlyCity" type="checkbox" /> 只看这个城市（作为限制项，以后改城市要确认）
+        </label>
         <div>简历（选填）
           <button type="button" @click="emit('open-settings', 'resume')">设置简历</button>
           <button v-if="!skipped" type="button" @click="skipped = true">暂时跳过</button>
@@ -156,7 +174,7 @@ async function start(once = false) {
       <template v-else>
         <dl>
           <dt>岗位</dt><dd>{{ snapshot.query }}</dd>
-          <dt>城市</dt><dd>{{ supportsCity ? snapshot.city_name || '未指定' : '平台不支持' }}</dd>
+          <dt>城市</dt><dd>{{ supportsCity ? snapshot.city_name || '未指定' : '平台不支持' }}<span v-if="onlyCity && snapshot.city_name">（只看这个城市）</span></dd>
           <dt>平台</dt><dd>{{ platform?.display_name || site }}</dd>
           <dt>工作方式</dt><dd>{{ snapshot.keyword_search ? '关键词搜索' : '手动选页' }}</dd>
         </dl>
