@@ -1,7 +1,10 @@
 """系统托盘（pystray）。
 
 关窗口后的入口都在这里：双击/「打开窗口」把桌面窗口叫回来，
-「退出」才真正结束进程。pystray 用独立线程跑，不和 pywebview 抢主线程循环。
+「全部暂停 / 查看并恢复」切换派发开关，「彻底退出」才真正结束进程。
+pystray 用独立线程跑，不和 pywebview 抢主线程循环。
+
+托盘提示只放运行状态和待确认数量，**不放联系人、简历、邮件内容**。
 """
 from __future__ import annotations
 
@@ -45,15 +48,62 @@ def _load_icon_image():
 
 
 class TrayIcon:
-    def __init__(self, on_open, on_quit, title: str = APP_TITLE):
+    def __init__(
+        self,
+        on_open,
+        on_quit,
+        on_pause=None,
+        status_provider=None,
+        title: str = APP_TITLE,
+    ):
         self._on_open = on_open
         self._on_quit = on_quit
+        self._on_pause = on_pause
+        self._status_provider = status_provider
         self._title = title
         self._icon = None
 
     @property
     def started(self) -> bool:
         return self._icon is not None
+
+    # ── 可测试的纯展示逻辑（不依赖 pystray）──────────────────────────────
+
+    def status(self) -> dict:
+        """归一化状态；失败按 0 运行 / 0 待确认处理，不抛给托盘线程。"""
+        raw = {}
+        if self._status_provider is not None:
+            try:
+                raw = self._status_provider() or {}
+            except Exception as exc:  # noqa: BLE001 - 提示信息失败不能拖垮托盘
+                print(f"[tray] 读取运行状态失败: {exc}")
+        try:
+            running = max(0, int(raw.get("running", 0) or 0))
+            pending = max(0, int(raw.get("pending", 0) or 0))
+        except (TypeError, ValueError):
+            running, pending = 0, 0
+        return {"running": running, "pending": pending, "paused": bool(raw.get("paused"))}
+
+    def tooltip(self) -> str:
+        """只显示运行数 + 待确认数；不含任何联系人 / 简历 / 邮件内容。"""
+        status = self.status()
+        return f"{self._title} · 运行 {status['running']} · 待确认 {status['pending']}"
+
+    def pause_label(self) -> str:
+        return "查看并恢复" if self.status()["paused"] else "全部暂停"
+
+    def menu_labels(self) -> list[str]:
+        return ["打开工作台", self.pause_label(), "彻底退出"]
+
+    def refresh(self) -> None:
+        """状态变化后刷新 tooltip；菜单文字在打开时按 pause_label 重算。"""
+        if self._icon is not None:
+            try:
+                self._icon.title = self.tooltip()
+            except Exception:
+                pass
+
+    # ── pystray 生命周期 ─────────────────────────────────────────────────
 
     def start(self) -> bool:
         try:
@@ -62,14 +112,20 @@ class TrayIcon:
             print(f"[tray] pystray 不可用，跳过托盘: {exc}")
             return False
 
+        pause_available = self._on_pause is not None
         try:
             menu = pystray.Menu(
-                pystray.MenuItem("打开窗口", self._handle_open, default=True),
+                pystray.MenuItem("打开工作台", self._handle_open, default=True),
+                pystray.MenuItem(
+                    lambda item: self.pause_label(),
+                    self._handle_pause,
+                    enabled=pause_available,
+                ),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("退出", self._handle_quit),
+                pystray.MenuItem("彻底退出", self._handle_quit),
             )
             self._icon = pystray.Icon(
-                "yunsun", _load_icon_image(), self._title, menu
+                "yunsun", _load_icon_image(), self.tooltip(), menu
             )
             # run_detached：主线程归 pywebview，托盘循环自己起线程
             self._icon.run_detached()
@@ -105,6 +161,15 @@ class TrayIcon:
             self._on_open()
         except Exception as exc:  # noqa: BLE001 - 回调在 pystray 线程里，不能抛
             print(f"[tray] 打开窗口失败: {exc}")
+
+    def _handle_pause(self, *_args) -> None:
+        if self._on_pause is None:
+            return
+        try:
+            self._on_pause()
+            self.refresh()
+        except Exception as exc:  # noqa: BLE001 - 同上
+            print(f"[tray] 切换暂停失败: {exc}")
 
     def _handle_quit(self, *_args) -> None:
         try:

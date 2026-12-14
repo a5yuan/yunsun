@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 
 # 真实启动才搬迁改名前的数据目录（boss-helper → yunsun）。
 # 被测试 import 时不打开，避免跑测试去动用户真实的 %APPDATA%。
@@ -647,8 +648,125 @@ def _main_impl():
         except Exception:
             pass
 
-    # 关窗口 = 缩托盘，任务继续跑；只有托盘「退出」才真退出。
-    state = {"exiting": False, "minimized": False, "tray": None}
+    # 关窗行为按用户偏好（ask / tray / quit）走；只有托盘「退出」才真退出。
+    state = {"exiting": False, "minimized": False, "tray": None, "runtime": None}
+
+    from server.routes_runtime import set_desktop_runtime
+    from src.config import load_close_behavior, save_close_behavior
+    from src.desktop_runtime import DesktopRuntime, resolve_close_action
+
+    def _pending_count():
+        try:
+            from src.approval_service import ApprovalService
+            return sum(1 for item in ApprovalService().list()
+                       if item.get("status") == "pending")
+        except Exception as exc:  # noqa: BLE001 - 托盘计数失败不能拖垮窗口
+            print(f"[runtime] 读取待确认数量失败: {exc}")
+            return 0
+
+    def _cooperative_stop():
+        """请求会话协作停止；返回仍在途的任务数，绝不在这里杀进程。"""
+        try:
+            from server.session import session
+            inflight = len(session.controllers())
+            session.stop()
+            return {"inflight": inflight}
+        except Exception as exc:  # noqa: BLE001 - 结果不明按仍有在途处理
+            print(f"[runtime] 协作停止失败: {exc}")
+            return {"inflight": 1}
+
+    def _apply_window_visible(visible):
+        try:
+            if visible:
+                _open_window()
+            else:
+                window.hide()
+        except Exception as exc:  # noqa: BLE001 - 窗口可能正在销毁
+            print(f"[gui] 应用窗口可见性失败: {exc}")
+
+    runtime = DesktopRuntime(
+        clock=lambda: int(time.time()),
+        stop_callback=_cooperative_stop,
+        pending_provider=_pending_count,
+        window_callback=_apply_window_visible,
+        tray_available=False,
+    )
+    state["runtime"] = runtime
+    set_desktop_runtime(runtime)
+    try:
+        runtime.start()
+        runtime.activate()
+    except Exception as exc:  # noqa: BLE001 - 数据库不可用时仍允许前台使用
+        print(f"[runtime] 运行记录不可用，继续前台运行: {exc}")
+
+    def _request_quit():
+        """触发一次显式退出；协作停止完成才落 stopped，超时不谎报成功。"""
+        snapshot = runtime.state()
+        if snapshot.get("phase") in ("stopping", "stopped", "interrupted"):
+            return
+        runtime.command({
+            "request_id": uuid.uuid4().hex,
+            "action": "quit",
+            "run_id": snapshot.get("run_id"),
+        })
+        # A 切片不做十秒强制终止/杀进程核对；这里只等协作停止。
+        deadline = time.time() + 10
+        try:
+            from server.session import session
+        except Exception as exc:  # noqa: BLE001
+            print(f"[runtime] 无法读取会话状态，按已停止收尾: {exc}")
+            runtime.finish_stop(inflight=0)
+            return
+        while time.time() < deadline and session.running:
+            time.sleep(0.1)
+        if session.running:
+            print("[runtime] 收尾超时，运行保持在 stopping 待核实")
+        else:
+            runtime.finish_stop(inflight=0)
+
+    def _toggle_pause():
+        from src.approval_service import ApprovalService
+        service = ApprovalService()
+        if service.paused():
+            service.resume_all(actor="manual")
+            message = "已恢复派发"
+        else:
+            service.pause_all(actor="manual")
+            message = "已全部暂停"
+        tray = state["tray"]
+        if tray is not None:
+            tray.refresh()
+            tray.notify(message)
+
+    def _tray_status():
+        snapshot = runtime.state()
+        return {
+            "running": 1 if snapshot.get("phase") in ("starting", "active", "stopping") else 0,
+            "pending": snapshot.get("pending", 0),
+            "paused": bool(snapshot.get("paused")),
+        }
+
+    def _ask_close_choice(running: int, pending: int) -> str:
+        """Windows 关窗三选一：是=留在托盘，否=彻底退出，取消=返回窗口。"""
+        text = (
+            f"正在执行 {running} 个任务，等待确认 {pending} 个。\n\n"
+            "「是」留在托盘继续运行；「否」彻底退出；「取消」返回窗口。\n"
+            "留在托盘后，已授权的计划仍可能运行。"
+        )
+        result = ctypes.windll.user32.MessageBoxW(
+            None, text, "关闭云隼", 0x3 | 0x20 | 0x40000  # YESNOCANCEL | ICONQUESTION | TOPMOST
+        )
+        return {6: "tray", 7: "quit", 2: "cancel"}.get(result, "cancel")
+
+    def _ask_remember() -> bool:
+        """只有用户明确点「是」才记住关窗行为。"""
+        result = ctypes.windll.user32.MessageBoxW(
+            None,
+            "记住这次选择吗？（之后可在设置中改回每次询问）",
+            "关闭云隼",
+            0x4 | 0x20 | 0x40000,  # YESNO | ICONQUESTION | TOPMOST
+        )
+        return result == 6
 
     def _stop_services():
         try:
@@ -664,6 +782,7 @@ def _main_impl():
             return
         state["exiting"] = True
         print("[*] 正在退出...")
+        _request_quit()
         _stop_services()
         tray = state["tray"]
         if tray is not None:
@@ -692,26 +811,52 @@ def _main_impl():
             return True  # 允许关闭
 
         tray = state["tray"]
-        if tray is not None and tray.started:
-            try:
-                window.hide()
-            except Exception as exc:
-                print(f"[gui] 缩到托盘失败，改为正常关闭: {exc}")
+        tray_ready = tray is not None and tray.started
+        behavior = load_close_behavior()
+        action = resolve_close_action(behavior, tray_available=tray_ready)
+
+        if action == "ask":
+            running = 1 if runtime.state().get("phase") == "active" else 0
+            choice = _ask_close_choice(running=running, pending=_pending_count())
+            if choice == "cancel":
+                return False  # 保留页面和未提交输入
+            if choice == "tray" and not tray_ready:
+                choice = "quit"  # 没有托盘入口，不允许无入口常驻
+            if _ask_remember():
+                save_close_behavior(choice)
+            action = choice
+
+        if action == "hide" and tray_ready:
+            result = runtime.command({
+                "request_id": uuid.uuid4().hex,
+                "action": "hide",
+                "run_id": runtime.state().get("run_id"),
+            })
+            if result.get("window") != "hidden":
                 return True
             tray.notify("已最小化到托盘，采集会继续在后台运行。右键托盘图标可退出。")
             return False  # 取消关闭
 
-        # 没有托盘就保持原行为：关窗口即退出
+        # 彻底退出：放行关闭；服务收尾由 webview 主循环返回后统一完成。
+        state["exiting"] = True
+        threading.Thread(target=_request_quit, name="runtime-quit", daemon=True).start()
         return True
 
     def _on_start():
         from src.tray import TrayIcon
 
-        tray = TrayIcon(on_open=_open_window, on_quit=_quit_app)
+        tray = TrayIcon(
+            on_open=_open_window,
+            on_quit=_quit_app,
+            on_pause=_toggle_pause,
+            status_provider=_tray_status,
+        )
         if tray.start():
             state["tray"] = tray
+            runtime.set_tray_available(True)
         else:
             print("[tray] 托盘不可用：关窗口将直接退出")
+            runtime.set_tray_available(False)
 
     window.events.loaded += _on_loaded
     window.events.minimized += lambda: state.__setitem__("minimized", True)
