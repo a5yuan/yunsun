@@ -258,6 +258,39 @@ class HistoryMigration:
         except sqlite3.Error:
             pass
 
+    @staticmethod
+    def _rebuild_company_index(
+        connection: sqlite3.Connection,
+        platforms: list[str],
+    ) -> None:
+        """从权威快照重建指定平台的公司名投影。
+
+        ``job_company_index`` 只是查询投影：空 company 不写行，读取时按空
+        字符串处理。stage 整体替换候选区、activate 切换写入方后都调用这里，
+        保证投影不会停留在旧快照上。
+        """
+        if not platforms:
+            return
+        placeholders = ",".join("?" for _ in platforms)
+        connection.execute(
+            "DELETE FROM job_company_index WHERE job_id IN ("
+            "SELECT id FROM jobs WHERE platform IN (" + placeholders + "))",
+            platforms,
+        )
+        connection.execute(
+            "INSERT INTO job_company_index(job_id, company) "
+            "SELECT job_id, MIN(company) FROM ("
+            "SELECT o.job_id AS job_id, "
+            "CASE WHEN json_valid(o.fields_json) THEN "
+            "CASE WHEN json_type(o.fields_json, '$.company') = 'text' "
+            "THEN json_extract(o.fields_json, '$.company') END END AS company "
+            "FROM job_occurrences o JOIN jobs j ON j.id = o.job_id "
+            "WHERE j.platform IN (" + placeholders + ")"
+            ") WHERE company IS NOT NULL AND length(trim(company)) > 0 "
+            "GROUP BY job_id",
+            platforms,
+        )
+
     def stage(self, batch_id: str) -> dict[str, Any]:
         """把 ``batch_id`` 对应的快照幂等写入候选区。
 
@@ -353,6 +386,10 @@ class HistoryMigration:
                             ),
                         )
 
+                    self._rebuild_company_index(
+                        connection,
+                        sorted({job.platform for job in scan.jobs.values()}),
+                    )
                     foreign_keys = connection.execute(
                         "PRAGMA foreign_key_check"
                     ).fetchall()
@@ -558,6 +595,7 @@ class HistoryMigration:
                             "activated_at = excluded.activated_at",
                             (platform, batch, now),
                         )
+                    self._rebuild_company_index(connection, platforms)
                     foreign_keys = connection.execute(
                         "PRAGMA foreign_key_check"
                     ).fetchall()
