@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -17,6 +18,8 @@ from fastapi.testclient import TestClient
 
 from server import app as server_app
 from src.goal_service import GoalService
+from src.storage import workspace_store
+from src.storage.workspace_store import WorkspaceStore
 
 TMP_BASE = Path("D:/tmp") if os.name == "nt" else Path(tempfile.gettempdir())
 
@@ -254,6 +257,43 @@ class GoalsApiTest(unittest.TestCase):
                 connection.execute("SELECT count(*) FROM goal_versions").fetchone()[0],
                 2,
             )
+
+    def test_old_workspace_upgrades_and_creates_empty_goals(self):
+        """旧用户只有 0001：再次 prepare 时按 YS-08 备份并补 0002。"""
+        old = self.root / "old-migrations"
+        old.mkdir()
+        shutil.copy(
+            workspace_store.MIGRATIONS_DIR / "0001_workspace_baseline.sql",
+            old / "0001_workspace_baseline.sql",
+        )
+        with mock.patch.object(workspace_store, "MIGRATIONS_DIR", old):
+            first = WorkspaceStore().prepare()
+        self.assertEqual(first["state"], "ready", first)
+        self.assertEqual(first["applied"], [1])
+
+        with closing(sqlite3.connect(self.data / "workspace.sqlite3")) as connection:
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+        self.assertNotIn("goals", tables)
+
+        # 新版本启动：prepare 生成备份并只建空表，旧用户不被迫补填。
+        self.assertEqual(self.goals(), [])
+        with closing(sqlite3.connect(self.data / "workspace.sqlite3")) as connection:
+            versions = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT version FROM schema_migrations ORDER BY version"
+                )
+            ]
+        self.assertEqual(versions, [1, 2])
+        self.assertEqual(len(list((self.data / "backups").glob("*.sqlite3"))), 1)
+
+        goal = self.create_ok()
+        self.assertEqual(goal["version"], 1)
 
     def test_unknown_goal_returns_404(self):
         patched = self.client.patch(
