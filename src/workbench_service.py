@@ -388,7 +388,9 @@ class WorkbenchService:
         """
         key = _request_id(request_id)
         name = _action(action)
-        ids = _job_ids(job_ids)
+        # 冻结排序后的 ID 列表：同一集合以不同顺序重发仍算同一请求；
+        # 只有 action 或集合本身变化才是 REQUEST_CONFLICT。
+        ids = sorted(_job_ids(job_ids))
         now = int(time.time())
 
         with self._transaction() as connection:

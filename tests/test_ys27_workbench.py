@@ -184,6 +184,10 @@ class WorkbenchTest(unittest.TestCase):
         replay_body = replay.json()
         self.assertTrue(replay_body["replayed"])
         self.assertEqual(replay_body["batch"]["counts"], batch["counts"])
+        # 同一集合换顺序仍是同一请求，按排序后的冻结列表比较。
+        reordered = self.post_batch("b100", "enqueue", list(reversed(ids)))
+        self.assertEqual(reordered.status_code, 200, reordered.text)
+        self.assertTrue(reordered.json()["replayed"])
         self.assertEqual(
             self.scalar(
                 "SELECT COUNT(*) FROM workbench_items WHERE request_id = 'b100'"
@@ -539,7 +543,7 @@ class WorkbenchTest(unittest.TestCase):
         self.assertEqual(
             [item["job_id"] for item in detail["items"]], ["job-a", "job-b"]
         )
-        self.assertEqual(detail["job_ids"], ["job-b", "job-a"])
+        self.assertEqual(detail["job_ids"], ["job-a", "job-b"])
         self.assertEqual(detail["state"], "done")
 
     # -- 并发 --------------------------------------------------------------
