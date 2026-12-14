@@ -77,7 +77,7 @@ import { useNav } from '@/composables/useNav';
 import JobsPage from '@/pages/JobsPage.vue';
 import '@/ui/tokens/glass.css';
 import '@/style.css';
-export { api } from '@/api';
+export { api, libraryApi } from '@/api';
 const pinia = createPinia();
 // 复刻 App.vue 的 v-show 保活：切页只隐藏，不卸载（否则「回来还在」无从谈起）
 const Host = {
@@ -139,7 +139,7 @@ def page_at(bundle_, jobs=None, viewport=(1180, 760)):
         page.add_script_tag(content=payload['code'])
         page.evaluate(
             """(jobs) => {
-              const { api, engine, nav } = ys26;
+              const { api, libraryApi, engine, nav } = ys26;
               // 只留当前平台，避免首帧去读别的平台参数
               engine.platforms = [{ name: 'boss', display_name: 'BOSS 直聘' }];
               engine.params.site = 'boss';
@@ -159,6 +159,13 @@ def page_at(bundle_, jobs=None, viewport=(1180, 760)):
               api.getResults = async () => {
                 window.__apiCalls.push('getResults');
                 return { jobs: window.__jobs, file: %s, files: [%s] };
+              };
+              // 查已有岗位（YS-24/26 联调）默认空库桩；具体用例自己覆盖
+              window.__detailCalls = [];
+              libraryApi.jobs = async () => ({ ok: true, items: [], total: 0, next_cursor: null });
+              libraryApi.detail = async (id) => {
+                window.__detailCalls.push(id);
+                return { ok: true, detail: { job_id: id, platform: 'boss', can_open_original: false } };
               };
               nav.setPage('jobs');
               ys26.mount();
@@ -297,21 +304,15 @@ class TestYS26OriginalLink(unittest.TestCase):
             self.assertIn('已复制岗位名', detail(page).inner_text())
             self.assertEqual(page.evaluate('__requests'), [])   # 网络层：一个请求都没发
 
-    def test_boss_encrypt_id_builds_public_detail_url_and_opens_on_click(self):
+    def test_local_snapshot_without_server_detail_never_invents_original_link(self):
+        """YS-26-B 之后「查看原文」只认服务端 can_open_original=true，不再拿 encrypt_job_id 现拼。"""
         with page_at(self.bundle) as page:
-            page.locator('tbody tr').first.click()
+            page.locator('tbody tr').first.click()   # sid-a 带 encrypt_job_id
             page.wait_for_timeout(60)
-            link = page.locator('[data-testid=job-detail-original]')
-            self.assertEqual(link.count(), 1)
-            url = 'https://www.zhipin.com/job_detail/eid-a.html'
-            self.assertEqual(link.get_attribute('href'), url)
-            # 只是本地快照推导，没做平台校验 → 界面上要写明 blocked
-            self.assertIn('YS-15/23/24', detail(page).inner_text())
-
-            page.evaluate("() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; }")
-            link.click()
-            page.wait_for_timeout(60)
-            self.assertEqual(page.evaluate('window.__opened'), [url])
+            self.assertEqual(page.locator('[data-testid=job-detail-original]').count(), 0)
+            self.assertEqual(detail(page).locator('a[href^="https://www.zhipin.com"]').count(), 0)
+            self.assertIn('缺少原平台链接', detail(page).inner_text())
+            self.assertIn('复制岗位名', detail(page).inner_text())
             self.assertEqual(page.evaluate('__requests'), [])   # 网络层：一个请求都没发
 
 
@@ -388,12 +389,66 @@ class TestYS26LayoutAndRestore(unittest.TestCase):
             self.assertIn('产品助理', detail(page).inner_text())
 
 
-@unittest.skipIf(playwright is None, 'requires Playwright')
-@unittest.skipUnless(os.environ.get('YS26_SHOTS') == '1',
-                     'set YS26_SHOTS=1 to refresh screenshot')
-class TestYS26Screenshot(unittest.TestCase):
-    """组件级截图（非 WebView2），数据全部是桩。"""
+# ── 查已有岗位（YS-24 列表 + YS-26 详情联调）──────────────────────────────
+DETAIL_A = {
+    'job_id': 'job-a', 'platform': 'boss', 'snapshot_at': '2026-12-14 10:00',
+    'title': '产品助理', 'company': '甲公司', 'salary': '8-12K', 'location': '杭州',
+    'experience': '1-3年', 'degree': '本科', 'industry': '互联网',
+    'boss_name': '张三', 'boss_title': 'HR', 'skills': ['需求分析'], 'welfare': ['双休'],
+    'job_labels': ['急招'], 'jd': '负责需求分析与原型。', 'match_score': 82,
+    'match_reason': '技能命中', 'submitted': True, 'can_open_original': True,
+    'original_url': 'https://www.zhipin.com/job_detail/eid-a.html',
+}
 
+DETAIL_B = {
+    'job_id': 'job-b', 'platform': 'boss', 'snapshot_at': None,
+    'title': '后端工程师', 'company': '乙公司', 'submitted': False,
+    'can_open_original': False,
+}
+
+LIB_ITEMS = [
+    {'job_id': 'job-a', 'platform': 'boss', 'source_id': 'job-a', 'title': '产品助理',
+     'company': '甲公司', 'updated_at': 1800000000, 'submitted': True, 'drafted': False,
+     'claim_state': None, 'status': 'submitted'},
+    {'job_id': 'job-b', 'platform': 'boss', 'source_id': 'job-b', 'title': '后端工程师',
+     'company': '乙公司', 'updated_at': 1799999999, 'submitted': False, 'drafted': False,
+     'claim_state': None, 'status': 'new'},
+]
+
+
+def open_library(page, items=None, details=None):
+    """切到「查已有岗位」，把列表 / 详情接口换成桩（按契约回包）。"""
+    page.evaluate(
+        """({items, details}) => {
+          window.__libItems = items;
+          window.__libDetails = details;
+          window.__detailCalls = [];
+          window.__pendingDetails = {};
+          ys26.libraryApi.jobs = async () => ({
+            ok: true, items: window.__libItems, total: window.__libItems.length, next_cursor: null,
+          });
+          ys26.libraryApi.detail = async (id) => {
+            window.__detailCalls.push(id);
+            const d = window.__libDetails[id];
+            if (d && d.__pending) {
+              return new Promise((r) => { window.__pendingDetails[id] = r; });
+            }
+            return { ok: true, detail: d };
+          };
+        }""",
+        {'items': items if items is not None else LIB_ITEMS,
+         'details': details if details is not None else {'job-a': DETAIL_A, 'job-b': DETAIL_B}},
+    )
+    page.locator('[data-testid=entry-existing]').click()
+    page.wait_for_timeout(100)
+
+
+def lib_row(page, job_id):
+    return page.locator(f'[data-testid=library-row][data-job-id="{job_id}"]')
+
+
+@unittest.skipIf(playwright is None, 'requires Playwright')
+class TestYS26LibraryDetail(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         stack = ExitStack()
@@ -401,9 +456,161 @@ class TestYS26Screenshot(unittest.TestCase):
         root = stack.enter_context(TemporaryDirectory())
         cls.bundle = stack.enter_context(bundle(Path(root)))
 
+    # 1. 点行调详情接口，字段来自服务端快照 ─────────────────────────────
+    def test_clicking_row_calls_detail_endpoint_and_renders_snapshot(self):
+        with page_at(self.bundle) as page:
+            open_library(page)
+            self.assertEqual(page.evaluate('__detailCalls'), [])   # 没点行不预取
+
+            lib_row(page, 'job-a').click()
+            page.wait_for_timeout(100)
+            self.assertEqual(page.evaluate('__detailCalls'), ['job-a'])
+            box = detail(page)
+            self.assertEqual(box.get_attribute('data-job-key'), 'job-a')
+            text = box.inner_text()
+            for expected in ('产品助理', '8-12K', '甲公司', '负责需求分析与原型。', '82', '已投递'):
+                self.assertIn(expected, text)
+            self.assertEqual(page.inner_text('[data-field=snapshot_at]'), '2026-12-14 10:00')
+
+            # 换一条缺字段的：逐项写「本地快照没有这一项」，不拿相邻字段顶上
+            lib_row(page, 'job-b').click()
+            page.wait_for_timeout(100)
+            self.assertEqual(page.evaluate('__detailCalls'), ['job-a', 'job-b'])
+            self.assertEqual(detail(page).get_attribute('data-job-key'), 'job-b')
+            self.assertEqual(page.inner_text('[data-field=jd]'), '本地快照没有这一项')
+            self.assertEqual(page.inner_text('[data-field=delivered]'), '未投递')
+            self.assertNotIn('负责需求分析与原型。', detail(page).inner_text())
+
+    # 2. 迟到详情回包按 data-job-key 丢弃 ─────────────────────────────
+    def test_late_detail_reply_is_discarded_by_job_key(self):
+        detail_a = dict(DETAIL_A, __pending=True)
+        with page_at(self.bundle) as page:
+            open_library(page, details={'job-a': detail_a, 'job-b': DETAIL_B})
+            # 点 A：详情挂起
+            lib_row(page, 'job-a').click()
+            page.wait_for_timeout(40)
+            # 紧接着点 B：B 的详情回来了
+            lib_row(page, 'job-b').click()
+            page.wait_for_timeout(100)
+            self.assertEqual(detail(page).get_attribute('data-job-key'), 'job-b')
+            self.assertIn('后端工程师', detail(page).inner_text())
+            # A 的迟到回包这时才到：必须按 data-job-key 丢掉
+            page.evaluate("""(d) => {
+              window.__pendingDetails['job-a']({ ok: true, detail: d });
+            }""", DETAIL_A)
+            page.wait_for_timeout(100)
+            box = detail(page)
+            self.assertEqual(box.get_attribute('data-job-key'), 'job-b')
+            text = box.inner_text()
+            self.assertIn('后端工程师', text)
+            self.assertNotIn('产品助理', text)
+            self.assertNotIn('负责需求分析与原型。', text)
+
+    # 3. 「查看原文」只在 can_open_original=true 且域名在白名单时渲染 ────
+    def test_original_link_requires_server_flag_and_whitelisted_host(self):
+        evil = dict(DETAIL_A, job_id='job-evil', title='可疑岗位',
+                    original_url='https://evil.example.com/job/1')
+        http = dict(DETAIL_A, job_id='job-http', title='明文岗位',
+                    platform='boss', original_url='http://www.zhipin.com/job_detail/eid-a.html')
+        mismatch = dict(DETAIL_A, job_id='job-xhs', title='跨平台岗位', platform='xhs')
+        off = dict(DETAIL_B, job_id='job-off', title='没链接岗位',
+                   original_url='https://www.zhipin.com/job_detail/eid-b.html')
+        items = [
+            {'job_id': 'job-a', 'platform': 'boss', 'source_id': 'job-a', 'title': '产品助理',
+             'company': '甲公司', 'updated_at': 3, 'submitted': True, 'drafted': False,
+             'claim_state': None, 'status': 'submitted'},
+            {'job_id': 'job-evil', 'platform': 'boss', 'source_id': 'job-evil', 'title': '可疑岗位',
+             'company': '甲公司', 'updated_at': 2, 'submitted': False, 'drafted': False,
+             'claim_state': None, 'status': 'new'},
+            {'job_id': 'job-http', 'platform': 'boss', 'source_id': 'job-http', 'title': '明文岗位',
+             'company': '甲公司', 'updated_at': 1, 'submitted': False, 'drafted': False,
+             'claim_state': None, 'status': 'new'},
+            {'job_id': 'job-xhs', 'platform': 'xhs', 'source_id': 'job-xhs', 'title': '跨平台岗位',
+             'company': '乙公司', 'updated_at': 0, 'submitted': False, 'drafted': False,
+             'claim_state': None, 'status': 'new'},
+            {'job_id': 'job-off', 'platform': 'boss', 'source_id': 'job-off', 'title': '没链接岗位',
+             'company': '乙公司', 'updated_at': -1, 'submitted': False, 'drafted': False,
+             'claim_state': None, 'status': 'new'},
+        ]
+        details = {'job-a': DETAIL_A, 'job-evil': evil, 'job-http': http,
+                   'job-xhs': mismatch, 'job-off': off}
+        with page_at(self.bundle) as page:
+            open_library(page, items=items, details=details)
+
+            lib_row(page, 'job-a').click()
+            page.wait_for_timeout(100)
+            link = page.locator('[data-testid=job-detail-original]')
+            self.assertEqual(link.count(), 1)
+            self.assertEqual(link.get_attribute('href'), DETAIL_A['original_url'])
+
+            for jid in ('job-evil', 'job-http', 'job-xhs', 'job-off'):
+                lib_row(page, jid).click()
+                page.wait_for_timeout(100)
+                self.assertEqual(
+                    page.locator('[data-testid=job-detail-original]').count(), 0,
+                    f'{jid} 不该渲染查看原文')
+                self.assertEqual(
+                    detail(page).locator('a[href="#"], a[href=""], a:not([href])').count(), 0)
+                self.assertIn('缺少原平台链接', detail(page).inner_text())
+
+    # 4. 桥只调一次，URL 精确；开发浏览器才退回 window.open ────────────
+    def test_bridge_open_external_called_once_with_exact_url(self):
+        with page_at(self.bundle) as page:
+            open_library(page)
+
+            # (a) 桌面端：pywebview.api.open_external 存在
+            page.evaluate("""() => {
+              window.__opened = [];
+              window.__bridge = [];
+              window.open = (u) => { window.__opened.push(u); return null; };
+              window.pywebview = { api: { open_external: (u) => { window.__bridge.push(u); } } };
+            }""")
+            lib_row(page, 'job-a').click()
+            page.wait_for_timeout(100)
+            page.locator('[data-testid=job-detail-original]').click()
+            page.wait_for_timeout(80)
+            url = DETAIL_A['original_url']
+            self.assertEqual(page.evaluate('window.__bridge'), [url])
+            self.assertEqual(page.evaluate('window.__opened'), [])   # 有桥就不重复开
+            self.assertEqual(page.evaluate('__detailCalls'), ['job-a'])  # 跳转不额外打接口
+
+            # (b) 开发浏览器：没有桥 → 退回 window.open 一次
+            page.evaluate("""() => {
+              window.__opened = [];
+              delete window.pywebview;
+              window.open = (u) => { window.__opened.push(u); return null; };
+            }""")
+            page.locator('[data-testid=job-detail-original]').click()
+            page.wait_for_timeout(80)
+            self.assertEqual(page.evaluate('window.__opened'), [url])
+
+    # 5. 缺链接：不出死链，给「复制岗位名」 ─────────────────────────────
+    def test_missing_original_offers_copy_title_in_library_detail(self):
+        with page_at(self.bundle) as page:
+            open_library(page)
+            page.evaluate("""() => {
+              window.__clip = null;
+              Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: async (t) => { window.__clip = t; } },
+              });
+            }""")
+            lib_row(page, 'job-b').click()
+            page.wait_for_timeout(100)
+            self.assertEqual(page.locator('[data-testid=job-detail-original]').count(), 0)
+            self.assertIn('缺少原平台链接', detail(page).inner_text())
+            page.get_by_role('button', name='复制岗位名').click()
+            page.wait_for_timeout(80)
+            self.assertEqual(page.evaluate('window.__clip'), '后端工程师')
+            self.assertIn('已复制岗位名', detail(page).inner_text())
+
+    # 6. 截图（组件级，非 WebView2；数据全部是桩）──────────────────────
+    @unittest.skipUnless(os.environ.get('YS26_SHOTS') == '1',
+                         'set YS26_SHOTS=1 to refresh screenshot')
     def test_ys26_detail_screenshot(self):
         with page_at(self.bundle) as page:
-            page.locator('tbody tr').first.click()
+            open_library(page)
+            lib_row(page, 'job-a').click()
             page.wait_for_timeout(120)
             SHOTS.mkdir(parents=True, exist_ok=True)
             path = SHOTS / 'ys-26-detail.png'

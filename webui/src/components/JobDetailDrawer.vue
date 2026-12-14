@@ -10,9 +10,12 @@
  *    不会各说各话。
  * 3. **切行不串详情**：`data-job-key` 跟着当前岗位走；换行时瞬态（已复制、
  *    迟到详情）全部重置，迟到响应按 key 丢弃（见 `receiveDetail`）。
- * 4. **「查看原文」只在有可用链接时才出现**：没有就明说「缺少原平台链接」，
+ * 4. **「查看原文」只在 `can_open_original === true` 时出现**：这个布尔值由
+ *    `GET /api/library/jobs/{id}/detail` 在服务端按平台白名单校验后给出，
+ *    前端**不再**用 `encrypt_job_id` 自己拼地址。缺链接就明说「缺少原平台链接」，
  *    并给「复制岗位名」这条退路；绝不渲染 `#` / 空 href 的死链。
- *    平台侧校验需 YS-15/23/24（blocked），这里不新增服务端校验。
+ * 5. 点「查看原文」先走桌面端桥 `pywebview.api.open_external(url)`（只调一次），
+ *    开发浏览器没有桥时才退回 `window.open`；打开只跳转，不写复核 / 审批状态。
  */
 import { computed, ref, watch } from "vue";
 import { GlassTag } from "@/ui";
@@ -59,7 +62,15 @@ function pickList(j: Job, ...keys: string[]): string[] {
   return [];
 }
 
-const current = computed<Job>(() => props.job ?? {});
+// 迟到响应的关口：调用方把「发起时的 jobKey」一起带回来，对不上就丢。
+const discarded = ref(0);
+const lateDetail = ref<Record<string, unknown> | null>(null);
+
+/** 详情接口回包优先（它才是服务端快照 + 校验结果）；没有就用列表行传进来的本地字段。 */
+const current = computed<Job>(() => ({
+  ...(props.job ?? {}),
+  ...(lateDetail.value ?? {}),
+}) as Job);
 
 const title = computed(() => pick(current.value, "title"));
 const salary = computed(() => pick(current.value, "salary"));
@@ -103,9 +114,14 @@ const matchText = computed(() => {
 });
 
 /** 投递状态：只认快照里写进来的；没有就是没有，不默认成「未投递」。 */
-const delivered = computed(() =>
-  pick(current.value, "delivered_status", "delivery_status", "status"),
-);
+const delivered = computed(() => {
+  const explicit = pick(current.value, "delivered_status", "delivery_status");
+  if (explicit) return explicit;
+  const submitted = (current.value as Record<string, unknown>).submitted;
+  if (submitted === true) return "已投递";
+  if (submitted === false) return "未投递";
+  return "";
+});
 
 // ============================================================================
 // 岗位 key：迟到响应按它丢弃（工单第 3 条）
@@ -120,42 +136,41 @@ const jobKey = computed(() => {
 });
 
 // ============================================================================
-// 查看原文：只用快照里能确认属于该平台的公开 HTTPS 地址
+// 查看原文：只认服务端详情回包校验过的那一条链接
 // ============================================================================
 const PLATFORM_HOSTS: Record<string, string[]> = {
   boss: ["zhipin.com"],
   zhipin: ["zhipin.com"],
+  zhilian: ["zhaopin.com"],
+  zhaopin: ["zhaopin.com"],
   xhs: ["xiaohongshu.com"],
   xiaohongshu: ["xiaohongshu.com"],
 };
 
-const rawUrl = computed(() =>
-  pick(current.value, "url", "job_url", "original_url", "source_url"),
-);
+function allowedHost(platform: string, url: URL): boolean {
+  const hosts = PLATFORM_HOSTS[platform.toLowerCase()];
+  if (!hosts) return false;
+  return hosts.some((h) => url.hostname === h || url.hostname.endsWith("." + h));
+}
 
-/** BOSS 详情页模板：与 `server/app.py:api_focus` 打开的是同一个形态。 */
-const BOSS_DETAIL = "https://www.zhipin.com/job_detail/";
-
+/**
+ * 只认 `can_open_original === true` + 服务端给的 `original_url`，并且前端再核一遍
+ * 「https + 平台白名单」。不自己用 encrypt_job_id 现拼，缺链接就返回空。
+ */
 const originalUrl = computed(() => {
-  const platform = (props.platform || source.value || "").toLowerCase();
-  const explicit = rawUrl.value;
-  if (explicit) {
-    try {
-      const u = new URL(explicit);
-      if (u.protocol !== "https:") return "";
-      const hosts = PLATFORM_HOSTS[platform];
-      if (hosts && !hosts.some((h) => u.hostname === h || u.hostname.endsWith("." + h))) return "";
-      return u.toString();
-    } catch {
-      return "";
-    }
+  const d = (lateDetail.value ?? {}) as Record<string, unknown>;
+  if (d.can_open_original !== true) return "";
+  const raw = d.original_url;
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:") return "";
+    const platform = (props.platform || pick(current.value, "platform", "source") || "").toLowerCase();
+    if (!platform || !allowedHost(platform, u)) return "";
+    return u.toString();
+  } catch {
+    return "";
   }
-  // 没有显式链接时，只有 BOSS 的 encryptJobId 能确定成公开详情页
-  const eid = pick(current.value, "encrypt_job_id", "encryptJobId");
-  if (eid && (platform === "boss" || platform === "zhipin" || !platform)) {
-    return BOSS_DETAIL + encodeURIComponent(eid) + ".html";
-  }
-  return "";
 });
 
 const canOpen = computed(() => !!originalUrl.value);
@@ -183,8 +198,14 @@ const copied = ref<"" | "ok" | "fail">("");
 function openOriginal() {
   const url = originalUrl.value;
   if (!url) return;
-  // 桌面端（pywebview）没有专门的 open_url 桥，退回浏览器新标签；
-  // 平台侧校验 blocked：YS-15/23/24，这里只保证「不是死链」。
+  // 桌面端：走 run_gui.py 暴露的 open_external 桥（只调一次，不重复开）；
+  // 开发浏览器没有 pywebview 才回退 window.open。打开只是跳转，不写任何状态。
+  const bridge = (window as unknown as { pywebview?: { api?: { open_external?: (u: string) => void } } })
+    .pywebview?.api?.open_external;
+  if (typeof bridge === "function") {
+    bridge(url);
+    return;
+  }
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
@@ -218,9 +239,6 @@ async function copyTitle() {
   if (ok) emit("copy-title", text);
 }
 
-// 迟到响应的关口：调用方把「发起时的 jobKey」一起带回来，对不上就丢。
-const discarded = ref(0);
-const lateDetail = ref<Record<string, unknown> | null>(null);
 function receiveDetail(key: string, payload: Record<string, unknown> | null) {
   if (!key || key !== jobKey.value) {
     discarded.value += 1;
@@ -356,7 +374,7 @@ defineExpose({ jobKey, receiveDetail, discarded, copied, originalUrl });
           data-testid="job-detail-original"
           class="btn-primary !py-1.5 text-xs"
           :href="originalUrl"
-          :title="`打开本地快照里的原文地址（未做平台校验，blocked：YS-15/23/24）：${originalUrl}`"
+          :title="`打开原平台详情页（服务端已按平台白名单校验）：${originalUrl}`"
           target="_blank"
           rel="noopener noreferrer"
           @click.prevent="openOriginal"
@@ -365,7 +383,7 @@ defineExpose({ jobKey, receiveDetail, discarded, copied, originalUrl });
         <template v-else>
           <span data-testid="job-detail-no-original" class="text-xs text-fg-muted">
             缺少原平台链接
-            <template v-if="hasEncryptId">（只有岗位 ID，拼不出该平台的公开地址）</template>
+            <template v-if="hasEncryptId">（只有岗位 ID，没有经过校验的公开地址）</template>
           </span>
           <button
             data-testid="job-detail-copy-title"
@@ -380,7 +398,7 @@ defineExpose({ jobKey, receiveDetail, discarded, copied, originalUrl });
         </template>
 
         <span class="text-[11px] text-fg-subtle ml-auto">
-          原文跳转未做平台校验（blocked：YS-15/23/24）
+          查看原文只在服务端校验通过后出现；打开只跳转，不改投递状态
         </span>
       </div>
     </div>
