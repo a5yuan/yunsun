@@ -39,7 +39,10 @@ webui → /api, /ws（HTTP/WS，不 import Python）
 | `server/tracer.py` | TraceLink 配置（scope、endpoint、开关） |
 | `run_gui.py` | 模式选择、端口、Vite、pywebview、`--stop` |
 | `webui/src/api.ts` | 前端 API 封装与类型 |
-| `webui/src/stores/engine.ts` | Pinia 引擎状态、WS 事件处理、参数持久化 |
+| `webui/src/stores/engine.ts` | Pinia 引擎状态、WS 事件处理、参数持久化；`resultRead.phase` 是岗位读取的三态来源 |
+| `webui/src/composables/useJobsReadState.ts` | 岗位页状态派生（读失败 / 真空列表 / 未登录 → 文案 + 下一步），纯函数 |
+| `webui/src/components/JobsStateNotice.vue` | 上面那份状态的渲染壳，不自己拼文案 |
+| `webui/src/composables/useLoginContinue.ts` | 「已登录，继续」的核对流程，`ActionDialog` 与岗位页共用 |
 | `webui/vite.config.ts` | dev 代理与 build 输出到 `server/static` |
 
 ## 接口一览
@@ -55,7 +58,7 @@ webui → /api, /ws（HTTP/WS，不 import Python）
 | POST | `/api/start` / `stop` / `pause` / `resume` | 任务控制；start 返回 `task_id`（`site` 或别名 `platform` 指定平台），其余可用 `task_id` 指定目标任务，缺省为当前任务 |
 | GET | `/api/status` | 运行状态、进度、待办动作、`failed_stage`（`collect` / `screen` / `fill` / `null`，供前端「重试」只重跑失败段）；可用 `task_id` 查指定任务 |
 | POST | `/api/ack` | 用户完成扫码 / 确认；可用 `task_id` 指定目标任务 |
-| GET | `/api/results` | 最新（或指定日期）岗位 JSON；`platform` 指定平台输出目录，不传时沿用 `output_dir` / 默认平台 |
+| GET | `/api/results` | 最新（或指定日期）岗位 JSON；`platform` 指定平台输出目录，不传时沿用 `output_dir` / 默认平台。无文件时 `{"jobs":[],"file":null,"files":[]}`；读文件出错时**另带 `read_error:true`**，前端据此显示「读取失败」而不是空列表 |
 | WS | `/ws` | 日志 / 进度 / 状态 / need_action 事件流；连接时先推所有任务快照（快照事件带 `task_id` 与 `platform`），之后一条连接转发所有平台 |
 | GET / POST | `/api/tracking` | 投递状态；可用 `platform`（读为查询参数，写为 body 字段）指定平台，缺省为默认平台 |
 | POST | `/api/focus` | 浏览器定位，并默认点击「立即沟通」打开聊天窗；`platform` 指定平台，不传时用岗位记录 / 默认平台 |
@@ -82,6 +85,30 @@ webui → /api, /ws（HTTP/WS，不 import Python）
 | GET | `/api/update/status` | 更新进度：`running / stage / done / total / version / error`（`stage`: checking / downloading / applying / restarting / error） |
 | GET / DELETE | `/__debug_log` | 调试日志读写 |
 | GET / POST | `/api/debug/*` | 调试开关、scope、面板 |
+
+## 岗位页读取状态（YS-04）
+
+岗位页（`JobsPage.vue` → `ResultTable.vue`）只允许出现**一种**结论，判定集中在
+`useJobsReadState.ts::deriveJobsReadState`，组件不许自己写空态文案。
+
+| kind | 触发条件 | 用户看到的下一步 |
+|---|---|---|
+| `login` | `engine.pendingAction.kind === 'login'` 且任务在跑 | 「已登录，继续」→ `useLoginContinue` |
+| `loading` | `resultRead.phase === 'loading'` | 无按钮；旧列表保留并标注「下面是上次结果」 |
+| `offline` | 请求抛 `TypeError` 且 `navigator.onLine === false` | 「重新读取」，只重发同一次读取 |
+| `failed` | `read_error:true` / 响应形状不对 / 其它异常 | 同上，文案只说「读取失败」，不推断断网 |
+| `no-collection` | 读取成功、0 条、没有任何 `jobs_*.json` | 「去找岗位」→ 操作面板 |
+| `file-empty` | 读取成功、文件在、0 条 | 「重新读取」提示换文件 |
+| `filtered-out` | 读到 >0 条但被本地筛选挡光 | 「清除筛选」，求职意图不动 |
+| `ready` | 有可显示的行 | — |
+
+不变量：
+
+- **读失败绝不渲染成「没有岗位」**：空表格行已删除，空态文案只有提示条一份。
+- **重试不吃输入**：`retryRead()` 只带 `platform` 和上次的 `date`（选中的文件），
+  关键词 / 薪资 / chip 都在组件状态里，一个都不清。
+- **未登录不等于已启动**：`POST /api/ack` 只是回执，`useLoginContinue` 发之前和发之后
+  各问一次 `/api/status`；仍 `pending_action.kind === 'login'` 就保留提示，不改口。
 
 ## 已知陷阱
 
@@ -110,3 +137,13 @@ curl http://127.0.0.1:8848/api/results
 ```
 
 前端改动：`npm --prefix webui run build`（含 `vue-tsc --noEmit`）。
+
+岗位页三态的行为回归（真跑 Vue 组件 + Pinia，vite lib build + Playwright，不连后端）：
+
+```bash
+python -m pytest tests/test_ys04_ui_states.py -q
+```
+
+重拍 R1 占位截图：`YS04_SHOTS=1 python -m pytest tests/test_ys04_ui_states.py -q -k Screenshots`
+（写 `docs/screenshots/ui-audit-2026-12-14/ys-04-*.png`；跑 GUI / 截图前必须设
+`BOSS_DATA_DIR` / `BOSS_APPDATA_DIR`，见 AGENTS.md「测试数据隔离」）。
