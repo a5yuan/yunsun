@@ -7,8 +7,8 @@
 ## 隔离环境
 
 ```text
-D:/tmp/bh-delta-ys27-accept-<随机>/data       → BOSS_DATA_DIR
-D:/tmp/bh-delta-ys27-accept-<随机>/appdata    → BOSS_APPDATA_DIR
+D:/tmp/bh-ys27-accept-<随机>/data       → BOSS_DATA_DIR
+D:/tmp/bh-ys27-accept-<随机>/appdata    → BOSS_APPDATA_DIR
 ```
 
 测试内所有岗位、复核、占用和邮件配置都是假数据；没有读取真实 `%APPDATA%`
