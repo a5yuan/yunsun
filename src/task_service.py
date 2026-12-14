@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -120,6 +121,8 @@ def _snapshot(row: sqlite3.Row, steps: list[sqlite3.Row]) -> dict[str, Any]:
         "id": row["id"],
         "rev": int(row["rev"]),
         "state": row["state"],
+        "owner": row["owner"],
+        "draining": row["state"] == "draining",
         "completed": completed,
         "next": next_seq,
         "updated_at": int(row["updated_at"]),
@@ -361,6 +364,9 @@ class TaskService:
                     "TASK_FINISHED", "任务已结束，不能暂停", status_code=409,
                     extra={"state": row["state"], "current_rev": current},
                 )
+            if row["state"] == "draining":
+                # 接管后任务已经由用户操作，暂停不再改写归属或状态。
+                return _snapshot(*found)
             if row["state"] == "paused":
                 result = _snapshot(*found)
                 release_after = True
@@ -381,6 +387,76 @@ class TaskService:
             # 暂停是运行出口：在途步骤由执行器收尾，占用先释放给其他任务。
             self.occupancy.release(row["platform"], task_id)
         return result
+
+    def takeover(self, task_id: str, expected_rev: Any) -> dict[str, Any]:
+        """把助手任务原子切给用户：owner=manual、state=draining。
+
+        同时删除调度队列项、作废尚未消费的审批并写审计。重复接管返回现状；
+        其他操作已经改过修订号时返回 ``409 REV_CONFLICT``。占用不在这里释放：
+        用户可能正在同一个浏览器里收尾，不能让助手立刻在另一任务上复用平台。
+        """
+        task_id = _text(task_id, "id", required=True)
+        rev = _expected_rev(expected_rev)
+        with self._transaction() as connection:
+            found = self._load(connection, task_id)
+            if found is None:
+                raise TaskError("NOT_FOUND", "任务不存在", status_code=404)
+            row, _steps = found
+            current = int(row["rev"])
+            if row["owner"] == "manual" and row["state"] == "draining":
+                return _snapshot(*found)
+            if current != rev:
+                raise _rev_conflict(row, rev)
+            if row["state"] in TERMINAL_STATES:
+                raise TaskError(
+                    "TASK_FINISHED", "任务已结束，不能接管", status_code=409,
+                    extra={"state": row["state"], "current_rev": current},
+                )
+            if row["owner"] != "assistant":
+                raise TaskError(
+                    "NOT_ASSISTANT_TASK", "只有助手任务可以接管",
+                    status_code=409, extra={"owner": row["owner"]},
+                )
+
+            now = int(self._clock())
+            cursor = connection.execute(
+                "UPDATE tasks SET owner = 'manual', state = 'draining', "
+                "rev = rev + 1, updated_at = ? "
+                "WHERE id = ? AND rev = ? AND state NOT IN ('done', 'failed')",
+                (now, task_id, current),
+            )
+            if cursor.rowcount != 1:
+                raise _rev_conflict(row, rev)
+            connection.execute(
+                "DELETE FROM dispatch_queue WHERE task_id = ?", (task_id,)
+            )
+            connection.execute(
+                "UPDATE approvals SET status = 'invalid' "
+                "WHERE task_id = ? AND status IN ('pending', 'approved')",
+                (task_id,),
+            )
+            connection.execute(
+                "INSERT INTO audit_events("
+                "at, actor, action, subject, decision, detail_json"
+                ") VALUES(?, 'manual', 'task.takeover', ?, 'manual', ?)",
+                (
+                    now,
+                    task_id,
+                    json.dumps(
+                        {
+                            "task_id": task_id,
+                            "previous_rev": current,
+                            "rev": current + 1,
+                            "draining": True,
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                ),
+            )
+            found = self._load(connection, task_id)
+            assert found is not None
+            return _snapshot(*found)
 
     def resume(self, task_id: str, expected_rev: Any) -> dict[str, Any]:
         """恢复任务；修订号不匹配报 ``409 REV_CONFLICT``。"""
