@@ -466,7 +466,8 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
     >
       找新岗位的结果表仍是本地快照视图（点行不发请求）；查已有岗位点行读 /api/library/jobs/{id}/detail，返回按 data-job-key 丢弃迟到回包
     </p>
-    <div class="flex-1 min-h-0 flex flex-col">
+    <!-- 旧结果表只服务「找新岗位」；「查已有岗位」有自己的列表，不能同时挂空态 -->
+    <div v-show="mode === 'new'" class="flex-1 min-h-0 flex flex-col">
       <ResultTable />
     </div>
   </div>
