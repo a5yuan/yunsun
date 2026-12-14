@@ -434,7 +434,10 @@ class WorkspaceStoreTest(unittest.TestCase):
         self.assertEqual(prepared.returncode, 0, prepared.stderr)
         payload = json.loads(prepared.stdout)
         self.assertEqual(payload["state"], "ready")
-        self.assertEqual(payload["applied"], [1])
+        # 发行包迁移清单会随工单增长（如 0002 goals），这里断言「全部已应用」
+        # 而不是写死 [1]。
+        packaged = workspace_store.load_migrations(ROOT / "src" / "storage" / "migrations")
+        self.assertEqual(payload["applied"], [migration.version for migration in packaged])
 
         status = subprocess.run(
             [sys.executable, str(script), "status"],

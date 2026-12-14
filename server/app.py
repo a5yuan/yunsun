@@ -42,9 +42,9 @@ from src.email.compose import build_draft
 from src.email.guard import check_send
 from src.email.routing import draft_for_job
 from src.email.sender import load_history, record_sent, send_mail
-from src.update import UpdateError, apply_update, check_latest, download
-
+from src.goal_service import GoalError, GoalService
 from src.occupancy import Occupancy
+from src.update import UpdateError, apply_update, check_latest, download
 
 from .session import session
 from .tracer import tracer
@@ -260,6 +260,52 @@ def api_reset_start_params(platform: str | None = None):
     """把某平台的运行参数重置为默认值。只清该平台段。"""
     ok = save_start_params({}, platform)
     return {"ok": ok}
+
+
+# 目标服务只读写工作台库，不碰 config.yaml；旧用户没有 goals 时返回空数组。
+_goal_service = GoalService()
+
+
+def _goal_error_response(exc: GoalError) -> JSONResponse:
+    payload: dict = {"ok": False, "error": exc.message, "code": exc.code}
+    payload.update(exc.extra)
+    return JSONResponse(status_code=exc.status_code, content=payload)
+
+
+@app.get("/api/goals")
+def api_list_goals():
+    """列出全部目标（含暂停）。没有目标时返回空数组，不强制补填。"""
+    try:
+        return {"ok": True, "goals": _goal_service.list()}
+    except GoalError as exc:
+        return _goal_error_response(exc)
+
+
+@app.post("/api/goals")
+def api_create_goal(body: dict):
+    """创建目标并写入第一版硬条件快照；首次引导直接复用该入口。"""
+    try:
+        return {"ok": True, "goal": _goal_service.create(body)}
+    except GoalError as exc:
+        return _goal_error_response(exc)
+
+
+@app.patch("/api/goals/{goal_id}")
+def api_patch_goal(goal_id: str, body: dict):
+    """编辑目标。硬条件变化必须先带 ``confirm:true``，否则返回 NEED_CONFIRM。"""
+    try:
+        return {"ok": True, "goal": _goal_service.patch(goal_id, body)}
+    except GoalError as exc:
+        return _goal_error_response(exc)
+
+
+@app.get("/api/goals/{goal_id}/versions")
+def api_goal_versions(goal_id: str):
+    """按版本倒序列出硬条件快照；旧版本只读。"""
+    try:
+        return {"ok": True, "versions": _goal_service.versions(goal_id)}
+    except GoalError as exc:
+        return _goal_error_response(exc)
 
 
 @app.get("/api/cities")
