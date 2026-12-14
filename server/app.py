@@ -350,16 +350,18 @@ def api_results(date: str | None = None, output_dir: str | None = None,
             if date in os.path.basename(f):
                 target = f
                 break
-    try:
-        with open(target, "r", encoding="utf-8") as f:
-            jobs = json.load(f)
-    except Exception:
-        jobs = []
-    return {
-        "jobs": jobs,
+    result = {
         "file": os.path.basename(target),
         "files": [os.path.basename(x) for x in files],
     }
+    try:
+        with open(target, "r", encoding="utf-8") as f:
+            jobs = json.load(f)
+    except Exception as exc:
+        tracer.entry("app.py:api_results", "读取岗位结果失败",
+                     {"exc_type": type(exc).__name__}, scope="error")
+        return {**result, "jobs": [], "read_error": True}
+    return {**result, "jobs": jobs}
 
 
 @app.websocket("/ws")

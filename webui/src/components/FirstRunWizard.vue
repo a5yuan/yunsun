@@ -1,177 +1,158 @@
-<!--
-  首次使用向导 —— 只在新机器上出现一次。
-
-  和 OnboardingTour 的分工：Tour 讲「界面上每块是干什么的」，
-  这里只回答一个问题——「我现在能不能开始」。所以只检查三件会卡住人的事：
-
-    1. 浏览器路径能不能用（缺了启动就报错）
-    2. 有没有简历（缺了 AI 筛选没输入）
-    3. 有没有配模型（缺了只能采集，不能筛选）
-
-  每一条给出状态和「去处理」的入口，全部就绪后点「开始使用」写入完成标记。
-  刻意不在这里直接编辑表单：配置项本身复杂，塞进向导只会两边都难用。
--->
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { GlassDialog, GlassButton, GlassTag } from "@/ui";
-import { api, type AiConfig, type AiResumesResult } from "@/api";
+import { computed, onMounted, onBeforeUnmount, ref, nextTick } from "vue";
+import type { StartParams } from "@/api";
 import { useEngine } from "@/stores/engine";
-import { computeReadiness } from "@/utils/firstRun";
+import { GlassDialog } from "@/ui";
 
-const props = defineProps<{ modelValue: boolean }>();
-const emit = defineEmits<{
-  (e: "update:modelValue", v: boolean): void;
-  /** 需要打开设置弹窗的某一组 */
-  (e: "open-settings", tab: "model" | "resume"): void;
-  (e: "done"): void;
-}>();
-
+const emit = defineEmits<{ done: []; 'open-settings': [tab: 'resume'] }>();
 const engine = useEngine();
+const site = engine.params.site;
+const platform = computed(() => engine.platforms.find(p => p.name === site));
+const supportsCity = computed(() => platform.value?.supports_city !== false);
+const query = ref(engine.params.query || "");
+const city = ref(engine.params.city_name || "");
+const keyword = ref(platform.value?.requires_keyword_search || engine.params.keyword_search);
+const input = ref<HTMLInputElement>();
+const skipped = ref(false);
+const invalid = ref(false);
+const snapshot = ref<StartParams>();
+const busy = ref(false);
+const saveFailed = ref(false);
+const message = ref("");
+const ready = computed(() => !!platform.value && !engine.paramsReadFailed[site]);
+let mounted = true;
+onBeforeUnmount(() => { mounted = false; });
+const current = () => mounted && engine.params.site === site;
+onMounted(() => input.value?.focus());
 
-const aiConfig = ref<AiConfig | null>(null);
-const resumeCount = ref(0);
-const loading = ref(true);
-
-async function refresh() {
-  loading.value = true;
+async function reload() {
+  if (busy.value) return;
+  busy.value = true;
   try {
-    const [cfg, resumes] = await Promise.all([
-      api.getAiConfig(),
-      api.getAiResumes() as Promise<AiResumesResult>,
-    ]);
-    aiConfig.value = cfg;
-    resumeCount.value = (resumes?.resumes || []).length;
-  } catch {
-    // 老后端没有这些接口时按「没配」处理，不要因为读不到就崩掉整页
-    aiConfig.value = null;
-    resumeCount.value = 0;
+    if (!engine.initialized) await engine.loadConfig();
+    if (!platform.value) await engine.loadPlatforms();
+    else await engine.loadParamsForSite(site);
+    if (!current() || !ready.value) return;
+    query.value = engine.params.query || "";
+    city.value = engine.params.city_name || "";
+    keyword.value = platform.value?.requires_keyword_search || engine.params.keyword_search;
   } finally {
-    loading.value = false;
+    busy.value = false;
+    await nextTick();
+    input.value?.focus();
   }
 }
 
-watch(
-  () => props.modelValue,
-  (open) => {
-    if (open) void refresh();
-  },
-);
-
-const readiness = computed(() =>
-  computeReadiness({
-    browserPath: engine.config?.browser_path,
-    resumeCount: resumeCount.value,
-    aiSource: aiConfig.value?.source,
-  }),
-);
-
-const browserOk = computed(() => readiness.value.rows[0].ok);
-const resumeOk = computed(() => readiness.value.rows[1].ok);
-const aiOk = computed(() => readiness.value.rows[2].ok);
-const readyCount = computed(() => readiness.value.readyCount);
-const allReady = computed(() => readiness.value.allReady);
-
-const rows = computed(() => [
-  {
-    key: "browser" as const,
-    title: "浏览器",
-    ok: browserOk.value,
-    okText: "已找到浏览器",
-    todoText: "没找到浏览器，启动会失败",
-    hint: "在左侧「浏览器」一栏选择 Chrome / Edge，点「自动检测」",
-    action: null,
-  },
-  {
-    key: "resume" as const,
-    title: "简历",
-    ok: resumeOk.value,
-    okText: resumeCount.value ? `已添加 ${resumeCount.value} 份` : "",
-    todoText: "还没有简历，AI 无从判断岗位是否合适",
-    hint: "点右边「去添加」，选一个 .md 文件",
-    action: "resume" as const,
-  },
-  {
-    key: "ai" as const,
-    title: "AI 模型",
-    ok: aiOk.value,
-    okText: "已配置",
-    todoText: "没配模型，只能采集、不能筛选",
-    hint: "点右边「去配置」，填你自己的 API Key（不配也能用）",
-    action: "model" as const,
-  },
-]);
-
-function finish() {
-  emit("update:modelValue", false);
-  emit("done");
+function confirm() {
+  if (busy.value || !ready.value) return;
+  invalid.value = !query.value.trim();
+  if (invalid.value) {
+    input.value?.focus();
+    return;
+  }
+  const base = engine.params;
+  const name = supportsCity.value ? city.value.trim() || null : null;
+  snapshot.value = {
+    ...base, site, query: query.value.trim(), keyword_search: keyword.value,
+    degrees: [...base.degrees], experience: [...base.experience],
+    city_name: name,
+    city_code: !name ? null : name === base.city_name ? base.city_code
+      : engine.cities.find(c => c.label === name)?.value ?? null,
+  };
 }
 
-function skip() {
-  emit("update:modelValue", false);
-  emit("done");
+function edit() {
+  snapshot.value = undefined;
+  message.value = "";
+  saveFailed.value = false;
+  nextTick(() => input.value?.focus());
+}
+
+async function start(once = false) {
+  const params = snapshot.value;
+  if (busy.value || !params || !current()) return;
+  busy.value = true;
+  message.value = "";
+  try {
+    if (!once) {
+      try {
+        await engine.saveConfirmed(params);
+        saveFailed.value = false;
+      } catch {
+        saveFailed.value = true;
+        message.value = "参数未保存，条件仍在这里。请重试或仅本次使用。";
+        return;
+      }
+    }
+    if (!current()) return;
+    const id = await engine.start(params);
+    if (!current()) return;
+    if (id) emit("done");
+    else message.value = `${once ? '参数未保存' : '参数已保存'}，启动失败。${engine._startError || '请检查当前任务后重试。'}`;
+  } finally {
+    busy.value = false;
+  }
 }
 </script>
 
 <template>
-  <GlassDialog
-    :model-value="props.modelValue"
-    title="开始之前"
-    width="34rem"
-    @update:model-value="emit('update:modelValue', $event)"
-  >
-    <p class="text-xs text-fg-subtle mb-4">
-      检查一下这三件事。缺哪项都不影响你打开界面，但会卡住后面的步骤。
-    </p>
-
-    <p v-if="loading" class="text-xs text-fg-subtle mb-3">检查中…</p>
-
-    <div class="space-y-3">
-      <div
-        v-for="row in rows"
-        :key="row.key"
-        class="rounded-xl border border-bg-border bg-bg-raised/40 px-4 py-3"
-      >
-        <div class="flex items-center gap-2">
-          <span
-            class="w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[11px]"
-            :class="row.ok ? 'bg-emerald-500/15 text-emerald-500' : 'bg-amber-500/15 text-amber-500'"
-          >
-            {{ row.ok ? "✓" : "!" }}
-          </span>
-          <span class="text-sm font-medium text-fg">{{ row.title }}</span>
-          <GlassTag v-if="row.ok" class="!text-[10px]">{{ row.okText }}</GlassTag>
-          <span class="flex-1"></span>
-          <GlassButton
-            v-if="!row.ok && row.action"
-            class="!py-1 !px-3 text-xs"
-            @click="emit('open-settings', row.action)"
-          >
-            去{{ row.action === "resume" ? "添加" : "配置" }}
-          </GlassButton>
+  <GlassDialog :model-value="true" width="32rem" :title="snapshot ? '确认条件' : '想找什么岗位'">
+    <div class="intent">
+      <div v-if="!ready" role="alert">
+        未能读取平台或原有参数，尚未更改条件。
+        <button :disabled="busy" @click="reload">重新读取</button>
+      </div>
+      <form v-else-if="!snapshot" class="grid gap-4" @submit.prevent="confirm">
+        <label>岗位（必填）
+          <input ref="input" v-model="query" placeholder="例如：产品助理" :aria-invalid="invalid" @input="invalid = false" />
+          <span v-if="invalid" role="alert">请输入想找的岗位，不能只填空格。</span>
+        </label>
+        <label v-if="supportsCity">城市（选填）
+          <input v-model="city" list="intent-cities" placeholder="例如：杭州" />
+          <datalist id="intent-cities"><option v-for="c in engine.cities" :key="c.value" :value="c.label" /></datalist>
+        </label>
+        <div>简历（选填）
+          <button type="button" @click="emit('open-settings', 'resume')">设置简历</button>
+          <button v-if="!skipped" type="button" @click="skipped = true">暂时跳过</button>
+          <span v-else>已跳过，可稍后设置</span>
         </div>
-        <p v-if="!row.ok" class="text-[11px] text-fg-subtle mt-1.5 pl-7">
-          {{ row.todoText }}<br />
-          {{ row.hint }}
-        </p>
-      </div>
+        <label v-if="!platform?.requires_keyword_search">
+          <input v-model="keyword" type="checkbox" /> 按关键词搜索（关闭后手动选页）
+        </label>
+        <div class="flex justify-between flex-wrap">
+          <button type="button" @click="emit('done')">直接进入操作面板</button>
+          <button type="submit" class="primary">确认条件</button>
+        </div>
+      </form>
+      <template v-else>
+        <dl>
+          <dt>岗位</dt><dd>{{ snapshot.query }}</dd>
+          <dt>城市</dt><dd>{{ supportsCity ? snapshot.city_name || '未指定' : '平台不支持' }}</dd>
+          <dt>平台</dt><dd>{{ platform?.display_name || site }}</dd>
+          <dt>工作方式</dt><dd>{{ snapshot.keyword_search ? '关键词搜索' : '手动选页' }}</dd>
+        </dl>
+        <p v-if="!snapshot.keyword_search" class="mt-3">请先在浏览器选好岗位列表，本次只读取当前页</p>
+        <p v-if="message" role="alert">{{ message }}</p>
+        <div class="flex flex-wrap justify-end gap-2 mt-4">
+          <button :disabled="busy" @click="edit">返回修改</button>
+          <button v-if="saveFailed" :disabled="busy" @click="start(true)">仅本次使用</button>
+          <button class="primary" :disabled="busy" @click="start()">{{ busy ? '正在处理…' : saveFailed ? '重试保存并开始' : '开始找岗位' }}</button>
+        </div>
+      </template>
     </div>
-
-    <template #footer>
-      <div class="flex items-center w-full gap-2">
-        <span class="text-[11px] text-fg-subtle mr-auto">
-          {{ readyCount }} / 3 就绪
-        </span>
-        <GlassButton v-if="!allReady" class="!py-1.5 !px-4 text-xs" @click="skip">
-          先跳过
-        </GlassButton>
-        <GlassButton
-          class="!py-1.5 !px-4 text-xs"
-          :class="allReady ? '' : 'opacity-70'"
-          @click="finish"
-        >
-          开始使用
-        </GlassButton>
-      </div>
-    </template>
   </GlassDialog>
 </template>
+
+<style scoped>
+.intent { background: white; color: #173f37; padding: 1rem; border-radius: 12px; font-size: 14px; }
+input:not([type=checkbox]) { display: block; width: 100%; margin-top: 6px; border: 1px solid #abcfc4; padding: 10px; border-radius: 8px; background: white; }
+input { accent-color: #096953; }
+button { padding: 8px 10px; color: #096953; border-radius: 8px; }
+button:hover, dl { background: #edfbf5; }
+button.primary { background: #096953; color: white; padding-inline: 18px; }
+button:disabled { opacity: .55; cursor: wait; }
+:focus-visible { outline: 2px solid #168367; outline-offset: 2px; }
+dl { display: grid; grid-template-columns: 5rem 1fr; gap: 10px; padding: 16px; }
+dd { overflow-wrap: anywhere; font-weight: 600; }
+[role=alert] { display: block; color: #9c371d; margin-top: 8px; }
+</style>

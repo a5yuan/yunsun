@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch, type Ref } from "vue";
+import { computed, ref, watch, type Ref } from "vue";
+import { useNav } from "@/composables/useNav";
 import { useEngine } from "@/stores/engine";
 import { GlassSelect, GlassTag } from "@/ui";
 import type { Job } from "@/api";
@@ -80,21 +81,23 @@ const welfareFilter = ref<string[]>([]);
 const tagFilter = ref<string[]>([]);
 const selected = ref<Job | null>(null);
 
-onMounted(() => {
-  if (!engine.jobs.length) engine.loadResults();
-});
+const { setPage } = useNav();
+const phase = computed(() => engine.resultRead?.phase);
+const loading = computed(() => phase.value === "loading");
+const failed = computed(() => phase.value === "failed" || phase.value === "offline");
 
-// 切平台后重拉岗位：selectPlatform 只改参数，不会自己 loadResults，
-// 之前只有「复核页 / 统计页」watch 了平台，岗位页会一直停在上一平台的列表。
-// 加这个 watch 也顺手治了「首次进页面时 params.site 还没读到 → 列表空着」：
-// 配置加载完 site 从 "" 变成具体平台，watch 会补一次加载。
 watch(
-  () => engine.params.site,
-  (site, prev) => {
-    if (!site || site === prev) return;
+  [() => engine.params.site, () => engine.activeTask?.taskId],
+  ([site, taskId]) => {
+    if (!site || (loading.value && engine.resultRead?.taskId === taskId)) return;
     void engine.loadResults(site);
-  }
+  },
+  { immediate: true },
 );
+
+function retryRead() {
+  if (failed.value) void engine.loadResults(engine.params.site, engine.resultRead?.date);
+}
 
 // 显示层薪资过滤：纯展示，无法解析的薪资不会被滤掉
 function salaryPass(text?: string): boolean {
@@ -385,6 +388,14 @@ function toggleChip(arr: string[], v: string) {
     id="result-table-panel"
     class="card flex flex-col min-h-0 flex-1 overflow-hidden"
   >
+    <div v-if="loading || failed" role="status" class="flex flex-wrap gap-3 items-center px-4 py-3 text-sm bg-[#edfbf5] text-[#174e40]">
+      <strong v-if="engine.jobs.length">上次结果</strong>
+      <span v-if="loading">正在读取岗位</span>
+      <template v-else>
+        <span>{{ phase === 'offline' ? '连接中断，本次未能刷新。检查网络后重试' : '读取失败，请重新读取。' }} 求职条件未变。</span>
+      </template>
+      <button class="underline" :disabled="loading" @click="retryRead">重新读取</button>
+    </div>
     <!-- ============================== 顶部工具栏 ============================== -->
     <div class="flex flex-wrap items-center gap-3 px-4 py-2.5 border-b border-bg-border">
       <span class="text-sm font-semibold text-fg">岗位列表</span>
@@ -428,7 +439,7 @@ function toggleChip(arr: string[], v: string) {
         v-if="hasActiveFilter"
         class="btn-ghost !py-1.5 text-xs"
         @click="clearFilters"
-      >清空筛选</button>
+      >清除筛选</button>
 
       <button
         class="btn-ghost !py-1.5 text-xs"
@@ -436,7 +447,7 @@ function toggleChip(arr: string[], v: string) {
         @click="showColPanel = !showColPanel"
       >列设置</button>
 
-      <button class="btn-ghost !py-1.5 text-xs" @click="engine.loadResults()">刷新</button>
+      <button class="btn-ghost !py-1.5 text-xs" :disabled="loading" @click="engine.loadResults()">刷新</button>
       <button class="btn-primary !py-1.5 text-xs" @click="exportCsv">导出 CSV</button>
     </div>
 
@@ -598,12 +609,20 @@ function toggleChip(arr: string[], v: string) {
               </template>
             </td>
           </tr>
-          <tr v-if="!sortedFiltered.length">
+          <tr v-if="phase === 'ready' && !sortedFiltered.length">
             <td
               :colspan="visibleColumnList.length"
               class="px-4 py-10 text-center text-fg-subtle"
             >
-              {{ hasActiveFilter ? '当前筛选条件下没有匹配的岗位。' : '暂无数据。启动后这里会整理并显示岗位列表。' }}
+              <template v-if="engine.jobs.length && hasActiveFilter">
+                当前筛选条件下没有匹配的岗位。
+                <button class="btn-ghost" @click="clearFilters">清除筛选</button>
+              </template>
+              <template v-else-if="!engine.currentFile && !engine.resultFiles.length">
+                这个平台还没有岗位
+                <button class="btn-ghost" @click="setPage('operation')">去找岗位</button>
+              </template>
+              <template v-else>当前文件没有可显示的岗位，请检查文件或切换记录。</template>
             </td>
           </tr>
         </tbody>

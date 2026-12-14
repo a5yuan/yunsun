@@ -35,17 +35,22 @@ const showTour = ref(false);
 const showSettings = ref(false);
 const settingsTab = ref<"model" | "resume" | "prompt">("model");
 const showWizard = ref(false);
+const firstNotice = ref(false);
 
 function openSettingsAt(tab: "model" | "resume" | "prompt" = "model") {
   settingsTab.value = tab;
   showSettings.value = true;
 }
 
-/** 向导走完（或跳过）：写完成标记，随后接原有的界面导览 */
+function beginWizard() {
+  firstNotice.value = false;
+  showWizard.value = true;
+}
+
 function onWizardDone() {
   localStorage.setItem("boss-helper:onboarding-completed", "true");
-  engine.params.onboarding_completed = true;
-  showTour.value = true;
+  showWizard.value = false;
+  setPage("operation");
 }
 
 // 生效中的 AI 凭据来源。null = 还没读到（或后端是老版本没这个端点），此时不提示
@@ -90,11 +95,9 @@ onMounted(async () => {
   engine.connectWs();
   void refreshAiSource();
 
-  // 首次启动：先检查「能不能开始」（浏览器/简历/模型），再讲界面怎么用。
-  // 环境齐全的老用户直接进导览，不重复打扰。
   const completed = localStorage.getItem("boss-helper:onboarding-completed");
   if (completed !== "true" && !engine.params.onboarding_completed) {
-    showWizard.value = true;
+    firstNotice.value = true;
   }
   window.addEventListener("keydown", onKeydown);
 });
@@ -199,7 +202,7 @@ onBeforeUnmount(() => {
     </header>
 
     <!-- 风险告知：默认收起成一行，随时可点开；不提供关闭 -->
-    <RiskNotice v-if="!engine.isFullscreen" />
+    <RiskNotice v-if="firstNotice || !engine.isFullscreen" :first="firstNotice" @accepted="beginWizard" />
 
     <!-- config.yaml 读不出来时会静默用默认值，必须让人知道 -->
     <ConfigErrorBar
@@ -241,7 +244,8 @@ onBeforeUnmount(() => {
     <ActionDialog />
     <!-- 保存成功后重拉来源：三层都没配 → 配上了，提示条自动消失 -->
     <FirstRunWizard
-      v-model="showWizard"
+      v-if="showWizard"
+      :key="engine.params.site"
       @open-settings="openSettingsAt"
       @done="onWizardDone"
     />

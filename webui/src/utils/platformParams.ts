@@ -28,7 +28,8 @@ export async function saveParamsFor(
   platform: string,
   params: StartParams,
 ): Promise<void> {
-  await api.saveStartParams(params, platform);
+  const result = await api.saveStartParams(params, platform);
+  if (!result.ok) throw new Error("参数未保存");
 }
 
 export async function resetParamsFor(platform: string): Promise<void> {

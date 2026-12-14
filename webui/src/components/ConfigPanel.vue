@@ -370,19 +370,6 @@ async function confirmReset() {
       />
     </div>
 
-    <!-- 获取数量 -->
-    <div>
-      <label class="field-label">获取数量</label>
-      <input
-        v-model.number="engine.params.count"
-        type="number"
-        min="1"
-        max="500"
-        class="input"
-        :disabled="engine.selectedRunning"
-      />
-    </div>
-
     <!-- 薪资范围（初始筛选，Boss 标准档位） -->
     <div v-if="caps.salary">
       <label class="field-label">薪资范围 (K/月，可选)</label>
@@ -444,88 +431,106 @@ async function confirmReset() {
       />
     </div>
 
-    <!-- 浏览器 -->
-    <div>
-      <label class="field-label">浏览器</label>
-      <GlassSelect
-        :model-value="engine.params.browser_type"
-        :options="browserOptions"
-        :disabled="engine.selectedRunning"
-        @update:model-value="onBrowserChange"
-      />
-      <div class="flex items-center gap-1.5 mt-1">
-        <input
-          :value="engine.config?.browser_path || ''"
-          type="text"
-          placeholder="未检测到浏览器路径"
-          class="input !py-1 !text-[11px]"
-          :disabled="engine.selectedRunning"
-          @change="onBrowserPathChange"
-        />
-        <button
-          type="button"
-          class="btn-ghost !py-1 !px-2 text-[11px] shrink-0"
-          title="清除当前自定义路径，恢复并自动检测系统默认安装位置"
-          :disabled="engine.selectedRunning"
-          @click="resetBrowserPath"
-        >
-          自动检测
-        </button>
-        <button
-          type="button"
-          class="btn-ghost !py-1 !px-2 text-[11px] shrink-0"
-          :disabled="engine.selectedRunning"
-          @click="pickBrowser"
-        >
-          浏览
-        </button>
-      </div>
-    </div>
+    <details>
+      <summary class="cursor-pointer text-sm font-medium text-fg">高级设置</summary>
+      <div class="flex flex-col gap-3.5 pt-3">
+        <!-- 获取数量 -->
+        <div>
+          <label class="field-label">获取数量</label>
+          <input
+            v-model.number="engine.params.count"
+            type="number"
+            min="1"
+            max="500"
+            class="input"
+            :disabled="engine.selectedRunning"
+          />
+        </div>
 
-    <!-- 输出文件标记 + 同步开关 -->
-    <div>
-      <label class="field-label flex items-center justify-between">
-        <span>输出文件名</span>
-        <span class="flex items-center gap-1.5 text-[11px] text-fg-muted font-normal">
-          同步配置
-          <GlassCheckbox v-model="engine.params.tag_sync" :disabled="engine.selectedRunning" />
-        </span>
-      </label>
-      <input
-        v-if="!engine.params.tag_sync"
-        v-model="engine.params.tag"
-        type="text"
-        placeholder="不填则不加分隔名"
-        class="input"
-        :disabled="engine.selectedRunning"
-      />
-      <input
-        v-else
-        :value="tagDisplay"
-        type="text"
-        class="input opacity-60"
-        disabled
-      />
-    </div>
+        <!-- 浏览器 -->
+        <div>
+          <label class="field-label">浏览器</label>
+          <GlassSelect
+            :model-value="engine.params.browser_type"
+            :options="browserOptions"
+            :disabled="engine.selectedRunning"
+            @update:model-value="onBrowserChange"
+          />
+          <div class="flex items-center gap-1.5 mt-1">
+            <input
+              :value="engine.config?.browser_path || ''"
+              type="text"
+              placeholder="未检测到浏览器路径"
+              class="input !py-1 !text-[11px]"
+              :disabled="engine.selectedRunning"
+              @change="onBrowserPathChange"
+            />
+            <button
+              type="button"
+              class="btn-ghost !py-1 !px-2 text-[11px] shrink-0"
+              title="清除当前自定义路径，恢复并自动检测系统默认安装位置"
+              :disabled="engine.selectedRunning"
+              @click="resetBrowserPath"
+            >
+              自动检测
+            </button>
+            <button
+              type="button"
+              class="btn-ghost !py-1 !px-2 text-[11px] shrink-0"
+              :disabled="engine.selectedRunning"
+              @click="pickBrowser"
+            >
+              浏览
+            </button>
+          </div>
+        </div>
 
-    <div class="flex flex-col gap-3.5 pt-1">
-      <div class="flex flex-col gap-1.5">
-        <label class="field-label">采集速度</label>
-        <GlassSelect
-          :model-value="engine.params.speed"
-          :options="SPEED_OPTIONS"
-          :disabled="engine.selectedRunning"
-          @update:model-value="onSpeedChange"
-        />
-        <p class="text-[11px] text-fg-muted leading-relaxed">
-          慢速保留完整人工间隔；中速约快 2 倍；快速几乎不等待，触发平台限流的风险更高。
-        </p>
+        <!-- 输出文件标记 + 同步开关 -->
+        <div>
+          <label class="field-label flex items-center justify-between">
+            <span>输出文件名</span>
+            <span class="flex items-center gap-1.5 text-[11px] text-fg-muted font-normal">
+              同步配置
+              <GlassCheckbox v-model="engine.params.tag_sync" :disabled="engine.selectedRunning" />
+            </span>
+          </label>
+          <input
+            v-if="!engine.params.tag_sync"
+            v-model="engine.params.tag"
+            type="text"
+            placeholder="不填则不加分隔名"
+            class="input"
+            :disabled="engine.selectedRunning"
+          />
+          <input
+            v-else
+            :value="tagDisplay"
+            type="text"
+            class="input opacity-60"
+            disabled
+          />
+        </div>
+
+        <div class="flex flex-col gap-3.5 pt-1">
+          <div class="flex flex-col gap-1.5">
+            <label class="field-label">采集速度</label>
+            <GlassSelect
+              :model-value="engine.params.speed"
+              :options="SPEED_OPTIONS"
+              :disabled="engine.selectedRunning"
+              @update:model-value="onSpeedChange"
+            />
+            <p class="text-[11px] text-fg-muted leading-relaxed">
+              慢速保留完整人工间隔；中速约快 2 倍；快速几乎不等待，触发平台限流的风险更高。
+            </p>
+          </div>
+          <label class="flex items-center justify-between cursor-pointer">
+            <span class="text-sm text-fg-muted">强制启动新浏览器</span>
+            <GlassCheckbox v-model="engine.params.new_chrome" :disabled="engine.selectedRunning" />
+          </label>
+        </div>
       </div>
-      <label class="flex items-center justify-between cursor-pointer">
-        <span class="text-sm text-fg-muted">强制启动新浏览器</span>
-        <GlassCheckbox v-model="engine.params.new_chrome" :disabled="engine.selectedRunning" />
-      </label>
-    </div>
+    </details>
 
     <!-- 输出目录 -->
     <div class="mt-auto pt-3 border-t border-bg-border">

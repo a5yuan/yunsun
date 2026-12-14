@@ -5,13 +5,17 @@
  * 配置 → 启动 → 看日志是一条连续动作，所以不拆页。左侧配置面板可拖拽调宽、
  * 可折叠；右侧上方是运行控制条，下方是实时日志。
  */
-import { onMounted, ref } from "vue";
+import { useNav } from "@/composables/useNav";
+import { onMounted, ref, watch } from "vue";
 import ConfigPanel from "@/components/ConfigPanel.vue";
 import CollapsedConfigPanel from "@/components/CollapsedConfigPanel.vue";
 import ControlBar from "@/components/ControlBar.vue";
 import LogConsole from "@/components/LogConsole.vue";
 
 const configCollapsed = ref(false);
+watch(useNav().activePage, (page, previous) => {
+  if (page === "operation" && previous === "jobs") configCollapsed.value = false;
+});
 const leftPanelWidth = ref(0);
 
 let isDragging = false;

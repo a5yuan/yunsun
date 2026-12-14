@@ -81,6 +81,8 @@ export interface Job {
 }
 
 export interface ResultsResponse {
+  read_error?: boolean;
+  ok?: boolean;
   jobs: Job[];
   file: string | null;
   files: string[];
@@ -454,7 +456,8 @@ export const api = {
       running: boolean;
       state: string;
       progress: any;
-      pending_action: any;
+      task_id?: string;
+      pending_action: { kind: string; reason?: string } | null;
       /** 失败段（ADR-0013）；老后端没有这个字段 */
       failed_stage?: string;
     }>("/api/status" + taskQuery(taskId)),

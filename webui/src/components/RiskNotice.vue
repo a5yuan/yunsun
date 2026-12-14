@@ -11,7 +11,14 @@ import { ref } from "vue";
 import { GlassDialog } from "@/ui/components/dialog";
 import { GlassButton } from "@/ui/components/button";
 
+const props = defineProps<{ first: boolean }>();
+const emit = defineEmits<{ accepted: [] }>();
 const open = ref(false);
+
+function accept() {
+  open.value = false;
+  if (props.first) emit("accepted");
+}
 
 // 半自动口径：先讲「工具只做前置、关键动作你来点」，再说风险低、可控。
 // 这条主线必须和 OnboardingTour 的风险页一致（见 ADR-0017）。
@@ -41,7 +48,7 @@ const boundaries = [
     </button>
   </div>
 
-  <GlassDialog v-model="open" title="使用边界与风险" icon="ⓘ" width="32rem">
+  <GlassDialog :model-value="first || open" @update:model-value="open = $event" title="使用边界与风险" icon="ⓘ" width="32rem">
     <div class="flex flex-col gap-4 text-sm leading-relaxed">
       <!-- 先讲半自动 -->
       <section class="flex flex-col gap-1.5">
@@ -75,7 +82,7 @@ const boundaries = [
     </div>
 
     <template #footer>
-      <GlassButton variant="solid" size="sm" @click="open = false">
+      <GlassButton variant="solid" size="sm" @click="accept">
         我知道了
       </GlassButton>
     </template>

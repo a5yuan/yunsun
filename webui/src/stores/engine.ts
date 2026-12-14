@@ -88,7 +88,17 @@ export interface DetachedResults {
   currentFile: string | null;
 }
 
+interface ResultRead {
+  id: number;
+  taskId?: string;
+  date?: string;
+  phase: "loading" | "ready" | "failed" | "offline";
+}
+
 interface State {
+  resultRead: ResultRead | null;
+  paramsReadFailed: Record<string, boolean>;
+  starting: Record<string, boolean>;
   config: EngineConfig | null;
   /** 当前标签平台的运行参数（编辑面）。按平台缓存在 paramsByPlatform。 */
   params: StartParams;
@@ -159,6 +169,7 @@ function pickActiveTask(s: State): TaskState | null {
 }
 
 let logSeq = 0;
+let readSeq = 0;
 let ws: WebSocket | null = null;
 const sound = useSound();
 
@@ -250,6 +261,9 @@ function _scheduleSaveParams(platform: string, params: StartParams) {
 
 export const useEngine = defineStore("engine", {
   state: (): State => ({
+    resultRead: null,
+    paramsReadFailed: {},
+    starting: {},
     config: null,
     params: defaultParams(""),
     paramsByPlatform: {},
@@ -370,8 +384,10 @@ export const useEngine = defineStore("engine", {
         );
         if (lastUsed) {
           this.openPlatforms = addOpenPlatform(this.openPlatforms, lastUsed);
+          this.paramsReadFailed[lastUsed] = true;
           this.params.site = lastUsed;
         } else if (!available.includes(this.params.site)) {
+          this.paramsReadFailed[available[0] ?? ""] = true;
           this.params.site = available[0] ?? "";
         }
         this.persistOpenPlatforms();
@@ -440,11 +456,13 @@ export const useEngine = defineStore("engine", {
       try {
         const saved = await loadParamsFor(site);
         merged = mergeParams(defaultParams(site), saved);
+        this.paramsReadFailed[site] = false;
       } catch (e) {
         this.pushLog(
           "error",
           `加载 ${this.platformLabel(site) || site} 的运行参数失败: ${e}`,
         );
+        this.paramsReadFailed[site] = true;
         merged = defaultParams(site);
       }
       merged.site = site || merged.site;
@@ -471,7 +489,7 @@ export const useEngine = defineStore("engine", {
       if (!platform) return;
       const snapshot = cloneParams({ ...this.params, site: platform });
       this.paramsByPlatform[platform] = snapshot;
-      _scheduleSaveParams(platform, snapshot);
+      if (!this.paramsReadFailed[platform]) _scheduleSaveParams(platform, snapshot);
     },
 
     /** params 的深度 watcher：任何编辑都归到当前标签的平台名下。 */
@@ -479,8 +497,10 @@ export const useEngine = defineStore("engine", {
       const platform = this.params.site;
       if (!platform) return;
       const snapshot = cloneParams(this.params);
+      // 初始化、切平台和已显式保存的确认快照不是用户编辑。
+      if (JSON.stringify(snapshot) === JSON.stringify(this.paramsByPlatform[platform])) return;
       this.paramsByPlatform[platform] = snapshot;
-      _scheduleSaveParams(platform, snapshot);
+      if (!this.paramsReadFailed[platform]) _scheduleSaveParams(platform, snapshot);
     },
 
     /**
@@ -490,7 +510,8 @@ export const useEngine = defineStore("engine", {
     selectPlatform(platform: string) {
       if (!platform || platform === this.params.site) return;
       const prev = this.params.site;
-      if (prev) this.persistParamsNow(prev);
+      if (prev) this.onParamsChanged();
+      this.resultRead = null;
 
       this.params.site = platform;
       this.openPlatform(platform);
@@ -511,13 +532,13 @@ export const useEngine = defineStore("engine", {
      * 确保 taskId 对应的任务存在。新建时如果当前平台没有任务、且该平台开着一格，
      * 就顺手把视图切过去，避免刷新后标签显示任务、面板却停在空闲状态。
      */
-    ensureTask(taskId: string, platform: string): TaskState {
+    ensureTask(taskId: string, platform: string, follow = true): TaskState {
       if (!this.tasks[taskId]) {
         const hadForSite = latestTaskFor(this, this.params.site);
         this.tasks[taskId] = createTaskState(taskId, platform);
         this.taskOrder.push(taskId);
         if (
-          !hadForSite &&
+          follow && !this.starting[platform] && !hadForSite &&
           platform !== this.params.site &&
           this.openPlatforms.includes(platform)
         ) {
@@ -566,9 +587,20 @@ export const useEngine = defineStore("engine", {
       }
     },
 
-    async start() {
-      const platform = this.params.site;
-      if (this.params.keyword_search && !(this.params.query || "").trim()) {
+    async saveConfirmed(snapshot: StartParams) {
+      const site = snapshot.site;
+      clearTimeout(_saveTimers.get(site));
+      _saveTimers.delete(site);
+      await saveParamsFor(site, snapshot);
+      this.paramsByPlatform[site] = cloneParams(snapshot);
+      if (this.params.site === site) this.params = cloneParams(snapshot);
+    },
+
+    async start(input?: StartParams) {
+      const params = cloneParams(input ?? this.params);
+      const platform = params.site;
+      if (!platform || this.starting[platform] || this.taskFor(platform)?.running) return;
+      if (params.keyword_search && !(params.query || "").trim()) {
         this._startError = "请先输入搜索关键词";
         return;
       }
@@ -578,12 +610,13 @@ export const useEngine = defineStore("engine", {
       tracer.startScope("start-collection");
       tracer.log({ layer: "FE-ACTION", fn: "engine:start", msg: "用户点击启动", scope: "start-collection", data: {
         platform,
-        query: this.params.query,
-        city: this.params.city_name,
-        count: this.params.count,
+        query: params.query,
+        city: params.city_name,
+        count: params.count,
       }});
       try {
-        const r = await api.start(this.params);
+        this.starting[platform] = true;
+        const r = await api.start(params);
         if (!r.ok || !r.task_id) {
           this._startError = r.error || "启动失败";
           this.pushLog("error", this._startError, this.taskFor(platform)?.taskId);
@@ -594,24 +627,27 @@ export const useEngine = defineStore("engine", {
 
         // 新任务取代同平台上一个已结束任务，避免标签栏出现同一平台两条
         for (const id of [...this.taskOrder]) {
-          if (this.tasks[id]?.platform === platform) delete this.tasks[id];
+          if (id !== r.task_id && this.tasks[id]?.platform === platform) delete this.tasks[id];
         }
         this.taskOrder = this.taskOrder.filter((id) => !!this.tasks[id]);
 
-        const task = this.ensureTask(r.task_id, platform);
-        task.state = "running";
-        task.running = true;
-        task.progress = { done: 0, total: this.params.count, stats: {} };
-        task.seamlessMode = false;
-        // 启动完成的任务就是新的查看目标
-        this.params.site = platform;
-        this.activeTaskId = r.task_id;
+        // WS 可能先于 HTTP 回包送来登录等待或终态，不覆盖已收到的状态。
+        const task = this.ensureTask(r.task_id, platform, false);
+        if (task.state === "idle") {
+          task.state = "running";
+          task.running = true;
+          task.progress.total = params.count;
+        }
+        if (this.params.site === platform) this.activeTaskId = r.task_id;
         this.connectWs();
+        return r.task_id;
       } catch (e) {
         this._startError = `启动失败: ${e}`;
         this.pushLog("error", this._startError, this.taskFor(platform)?.taskId);
         tracer.log({ layer: "FE-ACTION", fn: "engine:start", msg: "启动异常", data: { error: String(e) }, scope: "start-collection" });
         tracer.endScope("start-collection");
+      } finally {
+        this.starting[platform] = false;
       }
     },
 
@@ -764,6 +800,11 @@ export const useEngine = defineStore("engine", {
     // ── 结果 ─────────────────────────────────────────────────────────────
     async loadResults(platform?: string, date?: string) {
       const target = platform || this.params.site;
+      if (!target || target !== this.params.site) return;
+      const task = this.activeTask;
+      const id = ++readSeq;
+      this.resultRead = { id, taskId: task?.taskId, date, phase: "loading" };
+      const current = () => this.resultRead?.id === id && this.params.site === target && this.activeTask === task;
       try {
         tracer.startScope("load-results");
         tracer.log({ layer: "FE-API", fn: "engine:loadResults", msg: "加载岗位列表", scope: "load-results", data: {
@@ -771,7 +812,11 @@ export const useEngine = defineStore("engine", {
           date: date ?? "(latest)",
         }});
         const r = await api.getResults(date, undefined, target);
-        const jobs: Job[] = (r.jobs || []).map((j: any) => {
+        if (!current()) return;
+        if (r.read_error || r.ok === false || !Array.isArray(r.jobs) || !Array.isArray(r.files)) {
+          throw new Error("读取失败");
+        }
+        const jobs = r.jobs.map((j) => {
           if (j.salary && (j.salaryMin == null || j.salaryMax == null)) {
             const parsed = parseSalary(j.salary);
             if (parsed) {
@@ -779,9 +824,9 @@ export const useEngine = defineStore("engine", {
               j.salaryMax = parsed[1];
             }
           }
-          return j as Job;
+          return j;
         });
-        const task = this.taskFor(target);
+        this.resultRead.phase = "ready";
         if (task) {
           task.jobs = jobs;
           task.resultFiles = r.files || [];
@@ -799,10 +844,12 @@ export const useEngine = defineStore("engine", {
           current_file: r.file,
           files_count: r.files?.length,
         }});
-        tracer.endScope("load-results");
       } catch (e) {
+        if (!current()) return;
+        this.resultRead.phase = navigator.onLine === false && e instanceof TypeError ? "offline" : "failed";
         this.pushLog("error", `加载结果失败: ${e}`, this.taskFor(target)?.taskId);
         tracer.log({ layer: "FE-API", fn: "engine:loadResults", msg: "加载失败", data: { error: String(e) }, scope: "load-results" });
+      } finally {
         tracer.endScope("load-results");
       }
     },
@@ -986,6 +1033,7 @@ export const useEngine = defineStore("engine", {
           break;
         case "status":
           task.state = ev.state as EngineState;
+          if (["done", "stopped", "error"].includes(ev.state)) task.pendingAction = null;
           tracer.log({ layer: "FE-ACTION", fn: "engine:handleEvent", msg: `状态变更: ${ev.state}`, data: { detail: ev.detail }, scope: this.anyRunning ? "start-collection" : undefined });
           if (ev.state === "running" || ev.state === "paused" || ev.state === "waiting") {
             task.running = true;
@@ -1032,6 +1080,8 @@ export const useEngine = defineStore("engine", {
           }
           break;
         case "need_action":
+          if (["done", "stopped", "error"].includes(task.state)) break;
+          task.running = true;
           task.pendingAction = { reason: ev.reason, kind: ev.kind || "confirm" };
           task.state = "waiting";
           sound.play("alert");
