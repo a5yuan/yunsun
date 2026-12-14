@@ -1,0 +1,83 @@
+# 子系统：桌面运行生命周期（desktop-runtime）
+
+## 职责
+
+- `src/desktop_runtime.py`：单实例桌面状态机。窗口显隐、显式退出、运行事实
+  记录都在这里；**不 import pywebview / tk**，窗口动作、协作停止和待确认数量
+  全部由桌面外壳注入回调。
+- `src/storage/migrations/0011_runtime.sql`：`runtime_runs` 表与
+  `runtime_single_live` 部分唯一索引（编号锁定 0011）。
+- `server/routes_runtime.py`：`POST /api/runtime/command`、
+  `GET /api/runtime/state`。`server/app.py` 只做 `include_router`，运行实例由
+  `run_gui.py` 通过 `set_desktop_runtime` 注入。
+- `run_gui.py`：启动时 `start()` → `activate()`；关窗按 `close_behavior`
+  （`ask` / `tray` / `quit`）走；托盘菜单与 tooltip 的接线。
+- `src/tray.py`：菜单「打开工作台 / 全部暂停（已暂停时→查看并恢复）/
+  彻底退出」，tooltip 只放运行数与待确认数。
+- `src/config.py`：`load_close_behavior` / `save_close_behavior`，写
+  `config.yaml` 的 `desktop.close_behavior`。
+
+不负责：十秒强制终止与杀进程核对、强关机恢复矩阵、真实托盘自动点击、
+YS-14-B 的完整恢复矩阵。这些按工单边界留给后续切片。
+
+## 状态机
+
+```text
+start()                activate()              quit / stop_callback 完成
+stopped ──► starting ──────────► active ──────────────► stopping ──► stopped
+                                   ▲                        │
+                                   │                        └──► interrupted（遗留记录）
+                                   └── hide / show 只改 window，不改 phase
+```
+
+- `start()` 在**同一事务**里把所有未结束的 `runtime_runs` 标为 `interrupted`
+  （`ended_at` 写入当前 UTC 整数秒），再登记新运行。查询不按
+  `started_at <= now` 过滤：时钟回拨时未来时间的记录也必须被收口。
+- `runtime_single_live` 用常量表达式唯一索引保证同一时刻最多一条未结束运行；
+  进程锁之外再加一道数据库闸门。
+- `quit` 首次进入 `stopping` 并写 `stop_requested_at`，调用注入的
+  `stop_callback`；回调返回在途数，为 0 才落 `stopped`（写 `ended_at` 与
+  `exit_reason=quit`）。结果不明（回调抛异常 / 返回非法值）按仍有在途处理，
+  不谎报成功。
+
+## 命令契约
+
+```json
+{"request_id": "r8", "action": "hide", "run_id": "run7"}
+```
+
+| 动作 | 行为 | 重复 / 重放 |
+|---|---|---|
+| `hide` | 只把 `window` 置 `hidden` 并应用回调；不重建队列或调度器 | 幂等 |
+| `show` | 把 `window` 置 `visible`；第二实例只走这条 | 幂等 |
+| `quit` | 首次进入 `stopping`，返回 `inflight`；在途由 `stop_callback` 协作停止 | 同一 `request_id` 只读当前进度，不再触发；`stopping` 期间新的 `request_id` 也不重复触发 |
+
+返回字段：`{run_id, phase, window, paused, pending, event_seq, tray_available}`；
+`quit` 额外带 `inflight`。
+
+- `run_id` 与当前运行不一致（含尚未登记运行时的任意旧编号）→
+  `RuntimeCommandError("STALE_RUN", status_code=409)`，路由返回 409。
+- `paused` 每次都读 `dispatch_control.scope='global'`，缺行或读失败按已暂停
+  处理（失败关闭）。它与退出停止是两件事：退出不会修改暂停标记。
+- `tray_available=false` 时 `hide` 保持窗口可见并返回该标记——不允许无入口
+  常驻。托盘在窗口隐藏期间丢失，`set_tray_available(False)` 会立刻恢复窗口。
+
+## 关窗偏好
+
+| 值 | 行为 |
+|---|---|
+| `ask`（默认） | 首次关窗弹三选一：留在托盘 / 彻底退出 / 取消，并单独询问是否记住 |
+| `tray` | 有托盘就隐藏窗口；托盘不可用退化为彻底退出 |
+| `quit` | 走显式退出流程 |
+
+只有用户在「记住这次选择吗？」里点「是」才写 `config.yaml`；读配置失败时
+拒绝写入，避免冲掉其他段。托盘菜单的暂停项在已暂停时显示「查看并恢复」；
+tooltip 形如 `云隼 · 运行 1 · 待确认 2`，不含联系人、简历或邮件内容。
+
+## 验证
+
+- `tests/test_ys14_runtime.py`：迁移与唯一索引、hide/show 不重建调度器、
+  quit 重放、STALE_RUN、托盘不可用/丢失、暂停与退出独立、第二实例只 show、
+  API 200/409/503、关窗偏好与 FakeTray 文案。
+- 证据：`docs/evidence/ys-14-runtime.md`（状态机输出 + FakeTray 日志 +
+  真实 uvicorn/curl）。

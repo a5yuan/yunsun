@@ -405,6 +405,45 @@ def _write_yaml(cfg: dict) -> bool:
     return _atomic_write_config(cfg)
 
 
+# ── 关窗偏好 ────────────────────────────────────────────────────────────────
+#
+# YS-14：ask=每次询问，tray=留在托盘，quit=彻底退出。默认 ask；只有用户在
+# 关窗对话框里显式选择「记住」才写文件，设置页可改回 ask。
+
+CLOSE_BEHAVIORS = ("ask", "tray", "quit")
+DEFAULT_CLOSE_BEHAVIOR = "ask"
+
+
+def load_close_behavior() -> str:
+    """读关窗偏好；缺失或非法值一律按 ask 处理。"""
+    cfg = _read_yaml()
+    desktop = cfg.get("desktop")
+    if not isinstance(desktop, dict):
+        return DEFAULT_CLOSE_BEHAVIOR
+    value = str(desktop.get("close_behavior") or "").strip().lower()
+    return value if value in CLOSE_BEHAVIORS else DEFAULT_CLOSE_BEHAVIOR
+
+
+def save_close_behavior(behavior: str) -> bool:
+    """写关窗偏好（只动 ``desktop.close_behavior``，其余段原样保留）。
+
+    调用方必须是「用户显式记住」；读失败时不写，避免拿 ``{}`` 冲掉其他段。
+    """
+    value = str(behavior or "").strip().lower()
+    if value not in CLOSE_BEHAVIORS:
+        return False
+    cfg = _read_yaml()
+    if _read_failed_but_nonempty():
+        _dt("save_close_behavior", "配置解析失败，放弃写入以免覆盖丢段", scope="error")
+        return False
+    desktop = cfg.get("desktop")
+    if not isinstance(desktop, dict):
+        desktop = {}
+    desktop["close_behavior"] = value
+    cfg["desktop"] = desktop
+    return _atomic_write_config(cfg)
+
+
 def _start_params_by_platform(cfg: dict) -> tuple[dict, bool]:
     """把 ``start_params`` 归一成 ``{platform: params}``。
 
