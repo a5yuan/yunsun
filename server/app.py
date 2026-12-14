@@ -51,6 +51,7 @@ from src.scheduler import Scheduler, SchedulerError
 from src.task_service import TaskError, TaskService
 from src.update import UpdateError, apply_update, check_latest, download
 
+from .routes_discovery import router as _discovery_router
 from .routes_runtime import router as _runtime_router
 from .session import session
 from .tracer import tracer
@@ -59,6 +60,9 @@ app = FastAPI(title="云隼 GUI")
 
 # YS-14 A：桌面运行生命周期命令（窗口显隐 / 显式退出 / 状态快照）
 app.include_router(_runtime_router)
+
+# YS-23 A：多平台岗位检索（逐来源独立，失败不牵连其他来源）
+app.include_router(_discovery_router)
 
 # 进程内平台占用登记表：采集 / 独立填充 / 单次页面操作 / 邮件批量发送共用。
 # 同一平台只放行一个，跨平台各占各的。用法见 src/occupancy.py。
