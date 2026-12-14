@@ -120,6 +120,8 @@ interface State {
   initialized: boolean;
   // WS 是全局连接，不是任务级状态；对外仍以只读 getter 暴露
   _wsConnected: boolean;
+  /** 最近一次本地 HTTP 请求在网络层失败了（断网 / 后端没起来）。 */
+  _backendDown: boolean;
   // 没有任务承载时（例如启动校验失败）的提示
   _startError: string;
 }
@@ -278,6 +280,7 @@ export const useEngine = defineStore("engine", {
     isFullscreen: false,
     initialized: false,
     _wsConnected: false,
+    _backendDown: false,
     _startError: "",
   }),
 
@@ -342,6 +345,15 @@ export const useEngine = defineStore("engine", {
     },
     wsConnected(): boolean {
       return this._wsConnected;
+    },
+    /**
+     * 界面意义上的「连得上本地后端」：WS 连着，且最近一次 HTTP 请求没在网络层失败。
+     *
+     * 只信 WS 会骗人：断网时 WS 往往还挂着（既没关也没心跳），页面已经读不到数据，
+     * 顶栏却显示「已连接」——R2 截图里就是这么自相矛盾的。
+     */
+    backendConnected(): boolean {
+      return this._wsConnected && !this._backendDown;
     },
     percent(): number {
       if (!this.progress.total) return 0;

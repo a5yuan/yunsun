@@ -10,6 +10,7 @@ import { onMounted, ref, watch } from "vue";
 import ConfigPanel from "@/components/ConfigPanel.vue";
 import CollapsedConfigPanel from "@/components/CollapsedConfigPanel.vue";
 import ControlBar from "@/components/ControlBar.vue";
+import GoalCard from "@/components/GoalCard.vue";
 import LogConsole from "@/components/LogConsole.vue";
 
 const configCollapsed = ref(false);
@@ -70,30 +71,35 @@ onMounted(() => {
 </script>
 
 <template>
-  <div id="op-split-container" class="flex h-full w-full p-4 gap-4 min-h-0">
-    <!-- 左侧配置面板 -->
-    <div
-      :style="{ flex: `0 0 ${configCollapsed ? '4%' : leftPanelWidth + 'px'}` }"
-      class="flex flex-col overflow-hidden min-h-0"
-    >
-      <ConfigPanel v-show="!configCollapsed" class="h-full" @collapse="onCollapse" />
-      <CollapsedConfigPanel v-show="configCollapsed" class="h-full" @expand="onExpand" />
-    </div>
+  <div class="flex h-full w-full flex-col min-h-0">
+    <!-- 目标卡片（YS-10）：不新增导航页，放在操作页顶部 -->
+    <GoalCard class="mx-4 mt-4" />
 
-    <!-- 拖拽手柄 -->
-    <div
-      v-if="!configCollapsed"
-      class="group relative flex w-2 items-center justify-center hover:bg-brand/10 transition-colors cursor-col-resize shrink-0"
-      @mousedown.prevent="onDragStart"
-    >
-      <div class="flex h-10 w-1 rounded-full bg-border group-hover:bg-brand/50 transition-colors" />
-    </div>
+    <div id="op-split-container" class="flex flex-1 w-full p-4 gap-4 min-h-0">
+      <!-- 左侧配置面板 -->
+      <div
+        :style="{ flex: `0 0 ${configCollapsed ? '4%' : leftPanelWidth + 'px'}` }"
+        class="flex flex-col overflow-hidden min-h-0"
+      >
+        <ConfigPanel v-show="!configCollapsed" class="h-full" @collapse="onCollapse" />
+        <CollapsedConfigPanel v-show="configCollapsed" class="h-full" @expand="onExpand" />
+      </div>
 
-    <!-- 右侧：运行控制条 + 实时日志 -->
-    <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0 gap-4">
-      <ControlBar />
-      <div class="flex-1 min-h-0 flex flex-col">
-        <LogConsole />
+      <!-- 拖拽手柄 -->
+      <div
+        v-if="!configCollapsed"
+        class="group relative flex w-2 items-center justify-center hover:bg-brand/10 transition-colors cursor-col-resize shrink-0"
+        @mousedown.prevent="onDragStart"
+      >
+        <div class="flex h-10 w-1 rounded-full bg-border group-hover:bg-brand/50 transition-colors" />
+      </div>
+
+      <!-- 右侧：运行控制条 + 实时日志 -->
+      <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0 gap-4">
+        <ControlBar />
+        <div class="flex-1 min-h-0 flex flex-col">
+          <LogConsole />
+        </div>
       </div>
     </div>
   </div>

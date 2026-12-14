@@ -17,6 +17,7 @@ import SettingsDialog from "@/components/SettingsDialog.vue";
 import FirstRunWizard from "@/components/FirstRunWizard.vue";
 import AiConfigBar from "@/components/AiConfigBar.vue";
 import ConfigErrorBar from "@/components/ConfigErrorBar.vue";
+import ConnectionIndicator from "@/components/ConnectionIndicator.vue";
 import RiskNotice from "@/components/RiskNotice.vue";
 import UpdateNotice from "@/components/UpdateNotice.vue";
 import yunsunIcon from "@/assets/yunsun-icon.png";
@@ -188,17 +189,7 @@ onBeforeUnmount(() => {
         <span>{{ mode === "light" ? "深色" : "浅色" }}</span>
       </button>
       <!-- 连接状态：状态位，不可点 -->
-      <span
-        class="flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full shrink-0"
-        :class="engine.wsConnected ? 'bg-emerald-500/15 text-emerald-600' : 'bg-bg-raised text-fg-subtle'"
-        title="与本地后端的实时连接"
-      >
-        <span
-          class="w-1.5 h-1.5 rounded-full shrink-0"
-          :class="engine.wsConnected ? 'bg-emerald-500' : 'bg-fg-subtle'"
-        ></span>
-        {{ engine.wsConnected ? "已连接" : "未连接" }}
-      </span>
+      <ConnectionIndicator />
     </header>
 
     <!-- 风险告知：默认收起成一行，随时可点开；不提供关闭 -->
