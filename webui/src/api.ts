@@ -208,10 +208,7 @@ export function extractErrors(data: any): string[] {
  * 保存简历 / 提示词走这条路：短信要一条不少地摆给用户看。
  */
 async function jsonFetchErrors<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const res = await reachableFetch(url, options);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const errors = extractErrors(data);
@@ -221,11 +218,43 @@ async function jsonFetchErrors<T>(url: string, options?: RequestInit): Promise<T
   return data as T;
 }
 
+/**
+ * 网络层可达性回调（R2 遗留：断网时顶栏仍写「已连接」）。
+ *
+ * `fetch` 在网络层抛错 = 连本地后端都没打通。顶栏连接指示靠这个回调及时改口，
+ * 不再出现「页面说连接中断、顶栏说已连接」自相矛盾的一屏。
+ * 由 store 注册；注册前 / 没有订阅者时什么也不做。
+ */
+let reachabilityHook: ((reachable: boolean) => void) | null = null;
+export function onBackendReachability(fn: (reachable: boolean) => void): void {
+  reachabilityHook = fn;
+}
+function noteReachability(reachable: boolean): void {
+  try {
+    reachabilityHook?.(reachable);
+  } catch {
+    /* 指示器自己的问题不该让请求连带失败 */
+  }
+}
+
+/** 发请求并记一次可达性：抛错算不可达，拿到响应（哪怕 4xx）算可达。 */
+async function reachableFetch(url: string, options?: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
+  } catch (e) {
+    noteReachability(false);
+    throw e;
+  }
+  noteReachability(true);
+  return res;
+}
+
 async function jsonFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const res = await reachableFetch(url, options);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.json() as Promise<T>;
 }
@@ -235,10 +264,7 @@ async function jsonFetch<T>(url: string, options?: RequestInit): Promise<T> {
  * 保存 AI 配置要用：400 的「请先确认隐私说明」得让用户看见，不能只剩 `400 Bad Request`。
  */
 async function jsonFetchWithReason<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const res = await reachableFetch(url, options);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const reason =
@@ -504,6 +530,23 @@ export const api = {
       method: "POST",
     }),
 
+  // ---- 目标（ADR-0020 / YS-10）----
+
+  getGoals: () =>
+    goalFetch<{ ok: boolean; goals?: Goal[]; error?: string }>("/api/goals", "GET"),
+
+  createGoal: (body: GoalDraft) =>
+    goalFetch<{ ok: boolean; goal?: Goal; error?: string }>("/api/goals", "POST", body),
+
+  patchGoal: (id: string, patch: GoalPatch) =>
+    goalFetch<GoalPatchResult>(`/api/goals/${encodeURIComponent(id)}`, "PATCH", patch),
+
+  getGoalVersions: (id: string) =>
+    goalFetch<{ ok: boolean; versions: { version: number; hard_conditions: Record<string, unknown>; created_at: number }[] }>(
+      `/api/goals/${encodeURIComponent(id)}/versions`,
+      "GET",
+    ),
+
   // ---- AI 筛选 / 填充 ----
 
   aiScreen: (body: AiScreenBody) =>
@@ -723,6 +766,74 @@ export const emailApi = {
       body: JSON.stringify({ kind }),
     }),
 };
+
+// ---- 目标（ADR-0020 / YS-10）----
+
+/** 目标 = 用户想找的工作，不是一次采集。字段名对齐 charlie-ys10 的固定契约。 */
+export interface Goal {
+  id: string;
+  title: string;
+  platform: string;
+  city: string | null;
+  query: string;
+  work_mode: string | null;
+  resume_path: string | null;
+  hard_conditions: Record<string, unknown>;
+  status: "active" | "paused";
+  version: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface GoalDraft {
+  title: string;
+  platform: string;
+  city?: string | null;
+  query?: string;
+  work_mode?: string | null;
+  resume_path?: string | null;
+  hard_conditions?: Record<string, unknown>;
+}
+
+export interface GoalPatch extends Partial<GoalDraft> {
+  status?: "active" | "paused";
+  confirm?: boolean;
+}
+
+/**
+ * PATCH 的三种结局都要读得懂：真的保存了 / 需要确认（不是失败）/ 真失败。
+ * `NEED_CONFIRM` 不能当成异常抛掉，否则界面会把「请确认」说成「保存失败」。
+ */
+export interface GoalPatchResult {
+  ok: boolean;
+  goal?: Goal;
+  code?: string;
+  changed?: string[];
+  current_version?: number;
+  next_version?: number;
+  error?: string;
+}
+
+/**
+ * 目标相关的请求**不抛 HTTP 错误**：后端把 `NEED_CONFIRM` 和 404 都放在
+ * `{ok:false,...}` 里，调用方要按 `ok`/`code` 分流，不能让 4xx 变成一句
+ * “409 Conflict”。只有连不上时抛。
+ */
+async function goalFetch<T>(url: string, method: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await reachableFetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("连接中断，目标未保存");
+  }
+  const data = await res.json().catch(() => null);
+  if (data && typeof data === "object") return data as T;
+  throw new Error(`${res.status} ${res.statusText}`);
+}
 
 /** 上传简历 PDF：后端复制进简历目录并抽文本（ADR-0010 的延伸）。 */
 export interface ResumeUploadResult {

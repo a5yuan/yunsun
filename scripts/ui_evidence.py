@@ -35,6 +35,13 @@
 | ys-04-offline.png | YS-04 | 断网刷新 →「连接中断，本次未能刷新」+ 重新读取，且不说「没有岗位」 |
 | ys-04-login.png | YS-04 | 未登录 → 弹窗 + 页面纯说明（不再有第二个同名按钮） |
 | ys-06-review.png | YS-06 | 复核队列能读到假岗位（可选，失败只记录不冒充） |
+| ys-10-goal-card.png | YS-10 | 操作页顶部有目标卡片，显示岗位/城市/平台/状态/版本 |
+| ys-10-confirm-version.png | YS-10 | 改城市后弹「确认修改硬条件」，杭州→上海 + 将产生版本 N+1 |
+
+YS-10 的目标接口**后端可能还没合并**（契约在 work/legion/charlie-ys10.md）。脚本先
+``GET /api/goals`` 探一下：真接口在就用真接口建目标；不在就临时把 ``window.fetch``
+里 ``/api/goals`` 换成桩，并在日志里写明「目标接口未就绪，桩渲染」。两种情况下画面
+都是真 WebView2 渲染，差别只在数据来源会被日志记录下来 —— 不冒充联调。
 
 失败时不静默退出：打印日志路径、隔离目录和当前页面文本，返回非 0。
 """
@@ -367,6 +374,19 @@ def state_offline(session: Session, log) -> None:
                          "document.body.innerText.includes('读取失败')", 20,
                 '断网提示')
         time.sleep(0.5)
+        # R2 遗留：断网截图里顶栏写「已连接」，读起来像在反驳「连接中断」。
+        # 现在这行字必须自带主语（本地服务），不能是裸的「已连接」。
+        indicator = session.js(
+            "(() => { const el = document.querySelector('[data-testid=connection-indicator]');"
+            "  return el ? JSON.stringify({ text: el.innerText.trim(), title: el.title })"
+            "  : 'missing'; })()")
+        if indicator == 'missing':
+            raise AssertionError('顶栏没有连接指示')
+        state = json.loads(indicator)
+        if state['text'] not in ('本地服务已连接', '本地服务未连接'):
+            raise AssertionError(f"连接指示应写明主语，实际「{state['text']}」")
+        if '本地后端' not in state['title']:
+            raise AssertionError(f"连接指示的 title 应说明指本地后端，实际「{state['title']}」")
         shot(session, 'ys-04-offline.png',
              ['检查网络后重试'],
              ['这个平台还没有岗位', '当前这个文件里没有岗位',
@@ -435,6 +455,127 @@ def state_review(session: Session, log) -> None:
 
 
 # ---------------------------------------------------------------------------
+# YS-10 目标卡片
+# ---------------------------------------------------------------------------
+FAKE_GOAL = {
+    'id': 'demo-goal-1', 'title': '前端开发', 'platform': 'boss', 'city': '杭州',
+    'query': '前端开发', 'work_mode': 'keyword',
+    'resume_path': 'C:/Users/demo/resume.md',
+    'hard_conditions': {'city': '杭州', 'platform': 'boss', 'work_mode': 'keyword'},
+    'status': 'active', 'version': 1,
+    'created_at': 1800000000, 'updated_at': 1800000000,
+}
+
+GOAL_STUB_JS = """(() => {
+  let current = %s;
+  const reply = (body) => new Response(JSON.stringify(body), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+  const real = window.fetch;
+  window.fetch = (input, init) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (!url.includes('/api/goals')) return real(input, init);
+    if ((init && init.method) === 'PATCH') {
+      const body = JSON.parse((init && init.body) || '{}');
+      if (body.status) {
+        current = { ...current, status: body.status };
+      } else {
+        current = {
+          ...current, ...body,
+          hard_conditions: { ...current.hard_conditions, ...(body.hard_conditions || {}) },
+          version: current.version + 1,
+        };
+      }
+      return Promise.resolve(reply({ ok: true, goal: current }));
+    }
+    return Promise.resolve(reply({ ok: true, goals: [current] }));
+  };
+  return true;
+})()""" % json.dumps(FAKE_GOAL)
+
+
+def goals_api_ready() -> bool:
+    """真后端有没有 `/api/goals`（charlie 合并前没有）。只读探测，不改任何状态。"""
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{BACKEND_PORT}/api/goals',
+                                    timeout=3) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        return isinstance(data, dict) and 'goals' in data
+    except Exception:
+        return False
+
+
+def nav_to(session: Session, label: str) -> None:
+    """按导航项文字切页（nav-label 平时是收起的，click_text 不好用）。"""
+    got = session.js(
+        "(() => { const it = Array.from(document.querySelectorAll('.nav-item'))"
+        "  .find(n => (n.textContent || '').trim() === %s);"
+        "  if (!it) return 'no-nav'; it.click(); return 'ok'; })()" % json.dumps(label))
+    if got != 'ok':
+        raise AssertionError(f'点不到导航「{label}」：{got}')
+
+
+def click_in(session: Session, selector: str, text: str) -> None:
+    """只在卡片区域内点指定文字按钮：页面别处也有「保存」这类同名按钮。"""
+    got = session.js(
+        "(() => { const box = document.querySelector(%s); if (!box) return 'no-box';"
+        "  const b = Array.from(box.querySelectorAll('button'))"
+        "    .find(x => x.textContent.trim() === %s && x.offsetParent);"
+        "  if (!b) return 'no-button'; b.click(); return 'ok'; })()"
+        % (json.dumps(selector), json.dumps(text)))
+    if got != 'ok':
+        raise AssertionError(f'{selector} 里点不到「{text}」：{got}')
+
+
+def fill_placeholder(session: Session, placeholder_part: str, value: str) -> None:
+    got = session.js(
+        "(() => { const el = Array.from(document.querySelectorAll('input'))"
+        "  .find(i => (i.placeholder || '').includes(%s));"
+        "  if (!el) return 'no-input'; el.value = %s;"
+        "  el.dispatchEvent(new Event('input', { bubbles: true })); return el.value; })()"
+        % (json.dumps(placeholder_part), json.dumps(value)))
+    if got != value:
+        raise AssertionError(f'填不进「{placeholder_part}」：{got!r}')
+
+
+def state_ys10(session: Session, log) -> None:
+    """目标卡片 + 改硬条件的确认框。接口不在时用 fetch 桩，日志里写明。
+
+    页面是 ``v-show`` 保活的：GoalCard 在应用启动时就 onMounted 取过一次数，
+    之后切页不会重新取。所以这里不能靠「切走再切回」，而是走界面上真有的两个
+    入口 —— 读失败时卡片自带「重新读取」，没有目标时是「将当前条件保存为目标」。
+    """
+    if goals_api_ready():
+        log('[state] /api/goals 就绪：走真实接口（点卡片上的「将当前条件保存为目标」）')
+    else:
+        log('[state] /api/goals 未就绪（后端未合并）：改为 window.fetch 桩，仅验证前端渲染')
+        session.js(GOAL_STUB_JS)
+
+    nav_to(session, '操作')
+    time.sleep(0.4)
+    text = session.js('document.body.innerText') or ''
+    if '目标读取失败' in text:
+        # 启动时接口还没有：桩装好之后用它自己的「重新读取」
+        click_in(session, '[data-testid=goal-card]', '重新读取')
+    elif '本次为手动模式' in text:
+        click_in(session, '[data-testid=goal-card]', '将当前条件保存为目标')
+    wait_text(session, '当前目标', 20)
+    time.sleep(0.5)
+    shot(session, 'ys-10-goal-card.png',
+         ['当前目标', '前端开发', '杭州', '版本 1', '暂停'],
+         ['目标读取失败'])
+
+    click_in(session, '[data-testid=goal-card]', '编辑')
+    fill_placeholder(session, '杭州', '上海')
+    click_in(session, '[data-testid=goal-card]', '保存')
+    wait_dialog(session, '确认修改硬条件', 20)
+    time.sleep(0.4)
+    shot(session, 'ys-10-confirm-version.png',
+         ['确认修改硬条件', '杭州', '上海', '将产生版本 2'],
+         ['目标未保存'])
+
+
+# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
@@ -455,7 +596,11 @@ def main(argv: list[str] | None = None) -> int:
 
     def log(msg: str) -> None:
         line = f'[{datetime.now().strftime("%H:%M:%S")}] {msg}'
-        print(line)
+        try:
+            print(line)
+        except UnicodeEncodeError:
+            # GBK 控制台打不全中文（'ⓘ' 之类）。日志文件里是全的，别因为打印把失败原因吃掉
+            print(line.encode('ascii', 'replace').decode('ascii'))
         log_lines.append(line)
         log_path.write_text('\n'.join(log_lines) + '\n', encoding='utf-8')
 
@@ -488,6 +633,7 @@ def main(argv: list[str] | None = None) -> int:
         log('[state] 假岗位已写入并读取成功')
         state_login(session, log)
         state_review(session, log)
+        state_ys10(session, log)
 
         shots = sorted(p.name for p in SHOTS.glob('ys-*.png'))
         log('[done] 截图：' + ', '.join(shots))

@@ -43,7 +43,31 @@ webui → /api, /ws（HTTP/WS，不 import Python）
 | `webui/src/composables/useJobsReadState.ts` | 岗位页状态派生（读失败 / 真空列表 / 未登录 → 文案 + 下一步），纯函数 |
 | `webui/src/components/JobsStateNotice.vue` | 上面那份状态的渲染壳，不自己拼文案 |
 | `webui/src/composables/useLoginContinue.ts` | 「已登录，继续」的核对流程，`ActionDialog` 与岗位页共用 |
+| `webui/src/components/GoalCard.vue` | 目标卡片（ADR-0020 / YS-10）：当前目标、版本、暂停；改硬条件先列差异再确认 |
+| `webui/src/components/ConnectionIndicator.vue` | 顶栏连接指示：说清是「本地服务」，且 HTTP 请求失败就改口 |
 | `webui/vite.config.ts` | dev 代理与 build 输出到 `server/static` |
+
+## 目标卡片（YS-10 前端口径）
+
+- **放操作页顶部**，不新增导航页。有目标显示 岗位 / 城市 / 平台 / 状态 / 版本；
+  没有目标就是一句「本次为手动模式，可保存为目标」，**不自动补建、不弹补填向导**。
+- **改硬条件（岗位 / 城市 / 平台 / 工作方式）先确认**：客户端先摆「旧值 → 新值」和
+  「将产生版本 N+1」，用户点确认才发 `PATCH {confirm:true}`；取消只关确认框，输入原样留着，
+  一个写请求都不发。服务端如果仍然回 `NEED_CONFIRM`，用它的 `changed` / `next_version`
+  回到同一个确认框，不当成保存失败。
+- **成功只写一次**：用返回的 `goal` 同步卡片，不再补一次 GET / PATCH。
+- **失败不谎称已保存**：保存 / 暂停失败保留原状态与输入，摆出错误和「重试暂停」。
+- 首次引导确认条件后 `POST /api/goals` 建目标；建失败不阻断开始，只摆一条可见提示，
+  且重试启动不会建第二个目标。
+- 接口未合并时联调口径见 `docs/evidence/ui-evidence.md`（截图脚本临时用 `fetch` 桩，
+  日志里写明，不冒充联调）。
+
+## 顶栏连接指示
+
+`engine.backendConnected = _wsConnected && !_backendDown`。只信 WS 会骗人：断网时 WS
+往往还挂着，页面已经读不到数据。`api.ts` 的四个 fetch 封装都经 `reachableFetch`，
+网络层失败就把 `_backendDown` 置真，下一次拿到响应（哪怕 4xx）再置回。
+文案写「本地服务已连接 / 未连接」，不再用裸的「已连接」——它不代表能连上招聘网站。
 
 ## 接口一览
 
@@ -63,6 +87,9 @@ webui → /api, /ws（HTTP/WS，不 import Python）
 | GET / POST | `/api/tracking` | 投递状态；可用 `platform`（读为查询参数，写为 body 字段）指定平台，缺省为默认平台 |
 | POST | `/api/focus` | 浏览器定位，并默认点击「立即沟通」打开聊天窗；`platform` 指定平台，不传时用岗位记录 / 默认平台 |
 | POST | `/api/greet` | 填招呼语；`platform` 同上 |
+| GET / POST | `/api/goals` | 目标列表 / 新建目标（契约见 `work/legion/charlie-ys10.md`）。前端 `api.getGoals` / `createGoal` **不抛 HTTP 错误**，`{ok:false}` 由调用方按 `code` 分流 |
+| PATCH | `/api/goals/{id}` | 改目标（`status` 暂停 / 继续、`title` / `city` / `query` / `work_mode` / `hard_conditions`）。改硬条件不带 `confirm:true` 时返回 `{ok:false, code:"NEED_CONFIRM", changed, current_version, next_version}` —— **不是失败**，前端拿它回确认框 |
+| GET | `/api/goals/{id}/versions` | 版本快照列表 |
 | GET | `/review` | 复核队列页面 |
 | GET | `/api/ai/plan` | 读某个采集文件对应的 AI 计划（`exists=false` 表示还没筛过）；`platform` 指定平台输出目录 |
 | POST | `/api/ai/screen` | 跑 AI 筛选并生成 `ai_plan_*.json`（采集运行中拒绝）；`platform` 同上 |

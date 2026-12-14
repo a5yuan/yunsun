@@ -45,29 +45,64 @@ python scripts/ui_evidence.py --no-build # 复用 server/static（仍起真窗�
 | `ys-04-offline.png` | YS-04 | CDP `Network.emulateNetworkConditions(offline)` 后点「刷新」→「连接中断，本次未能刷新」+「重新读取」；不出现任何「没有岗位」式结论 |
 | `ys-04-login.png` | YS-04 | 未登录 → 弹窗里恰好**一个**「已登录，继续」；岗位页提示条降级为纯说明（R1 的双层重复已修）；不出现「已保存 / 已启动 / 已登录成功」 |
 | `ys-06-review.png` | YS-06 | 复核队列读到假岗位（列表与详情都是示例公司、示例邮箱）；可选，失败只记录不冒充 |
+| `ys-10-goal-card.png` | YS-10 | 操作页顶部有目标卡片：当前目标 / 岗位 / 城市 / 平台 / 工作方式 / 状态 / 版本 1，旁有「编辑」「暂停」；不出现「目标读取失败」 |
+| `ys-10-confirm-version.png` | YS-10 | 改城市杭州→上海后点「保存」→ 弹「确认修改硬条件」，差异 `城市 杭州 → 上海` + 「将产生版本 2（当前 1）。取消不写库。」；不出现「目标未保存」 |
 
 登录等待的**状态**是用 CDP 注入 Pinia store（`ensureTask` + `pendingAction`）造出来的，
 因为真跑一次登录失效必须连目标站点、发真实请求——违反「零外发」。注入之后走的仍是
 真实的 `ActionDialog` / `JobsPage` 组件和真实 WebView2 渲染；图里不含真实账号。
 
-## 实际输出（2026-12-14，exit 0）
+## YS-10 的接口口径：真接口优先，桩要写进日志
+
+目标接口（`/api/goals`）在后端分支 `legion/charlie-r3` 合并之前不存在。脚本先
+`GET /api/goals` 探一下：
+
+- 就绪 → 走真实接口：点卡片上的「将当前条件保存为目标」，由后端建目标；
+- 未就绪 → 把 `window.fetch` 里 `/api/goals` 换成桩，日志打印
+  「`/api/goals` 未就绪（后端未合并）：改为 window.fetch 桩，仅验证前端渲染」。
+
+两种情况画面都是真 WebView2 渲染，差别只在数据来源，且**写在日志里**，不冒充联调。
+页面本身是 `v-show` 保活的，GoalCard 只在启动时取一次数，所以脚本走界面上真有的两个
+入口（读失败时的「重新读取」、无目标时的「将当前条件保存为目标」），不靠切页重挂载。
+
+## R2 遗留：断网时顶栏还写「已连接」
+
+R2 的 `ys-04-offline.png` 里页面说「连接中断」，顶栏却写「已连接」——两个「连接」
+说的不是一回事，短标签读起来像在反驳错误提示。现在：
+
+- `engine.backendConnected = _wsConnected && !_backendDown`；`api.ts` 的 fetch 封装
+  统一走 `reachableFetch`，**网络层失败**就把 `_backendDown` 置真，拿到响应（哪怕 4xx）置回。
+  只信 WS 会骗人：断网时 WS 往往还挂着，页面已经读不到数据了。
+- 文案换成「本地服务已连接 / 未连接」，主语写死；`title` 说明它不代表能连上招聘网站。
+- `scripts/ui_evidence.py` 的断网态现在会断言这行字自报主语，否则直接失败。
+  重拍后的 `ys-04-offline.png` 顶栏是「本地服务未连接」，与页面提示一致。
+- 行为测试：`tests/test_ys10_ui_goal_card.py`
+  `test_connection_indicator_names_local_backend`（文案与 title）、
+  `test_indicator_flips_when_a_real_request_cannot_reach_backend`（走真实 `api` 封装，
+  fetch 抛错即改口，恢复后改回）。
+
+## 实际输出（2026-12-14 R3 复拍，exit 0）
 
 ```text
-[15:26:25] 隔离目录：D:/tmp/bh-evidence-final2
-[15:26:25] [build] npm run build（webui → server/static）
-[15:26:40] [build] ok → server/static
-[15:26:45] [ok] CDP 已就绪，WebView2 页面已加载
+[15:50:51] 隔离目录：D:/tmp/bh-evidence-1214-155051
+[15:50:51] [build] npm run build（webui → server/static）
+[15:51:10] [build] ok → server/static
+[15:51:15] [ok] CDP 已就绪，WebView2 页面已加载
 [shot] ys-03-risk-notice.png
 [shot] ys-03-wizard.png
 [shot] ys-04-empty.png
-[shot] ys-04-offline.png
+[shot] ys-04-offline.png        ← 顶栏现在是「本地服务未连接」
 [shot] ys-04-login.png
 [shot] ys-06-review.png
-[15:27:01] [done] 截图：ys-03-risk-notice.png, ys-03-wizard.png, ys-04-empty.png,
-           ys-04-login.png, ys-04-offline.png, ys-06-review.png
+[15:51:31] [state] /api/goals 未就绪（后端未合并）：改为 window.fetch 桩，仅验证前端渲染
+[shot] ys-10-goal-card.png
+[shot] ys-10-confirm-version.png
+[15:51:35] [done] 截图：ys-03-risk-notice.png, ys-03-wizard.png, ys-04-empty.png,
+           ys-04-login.png, ys-04-offline.png, ys-06-review.png,
+           ys-10-confirm-version.png, ys-10-goal-card.png
 ```
 
-## 踩到并修掉的两个坑
+## 踩到并修掉的坑
 
 1. **`run_gui.py --build` 在本仓库走不通**。它 `npm run build` 之后还
    `copytree(webui/dist)`，但 `webui/vite.config.ts` 的 `outDir` 是 `../server/static`，
@@ -77,6 +112,12 @@ python scripts/ui_evidence.py --no-build # 复用 server/static（仍起真窗�
    `ys-03-risk-notice.png` 里只有主界面：DOM 里弹窗已经在了（`innerText` 能读到），
    但后台窗口的合成帧还没更新。现在每张图前 `Page.bringToFront` + 等两帧
    `requestAnimationFrame`，弹窗状态还会额外校验可见弹窗的 `opacity === 1`。
+3. **GBK 控制台下 `print` 会把真正的失败原因吃掉**。第一次跑 YS-10 时断言失败，
+   但 `log()` 里的 `print(line)` 先抛 `UnicodeEncodeError`（'ⓘ' 之类打不出来），
+   屏幕上只剩一段 traceback，看不到「等不到「当前目标」」这句。现在打印失败降级成
+   ASCII，日志文件里仍是完整中文；跑脚本建议 `PYTHONIOENCODING=utf-8`。
+   注意**不要**设 `PYTHONUTF8=1`：`_listening_pids` 用 `text=True` 读 `netstat` 的中文
+   输出会解码失败，连带杀旧实例这一步直接崩。
 
 ## 已知缺口
 

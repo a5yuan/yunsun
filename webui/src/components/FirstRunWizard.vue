@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, nextTick } from "vue";
 import type { StartParams } from "@/api";
+import { api } from "@/api";
 import { useEngine } from "@/stores/engine";
 import { GlassDialog } from "@/ui";
 
@@ -19,6 +20,9 @@ const snapshot = ref<StartParams>();
 const busy = ref(false);
 const saveFailed = ref(false);
 const message = ref("");
+/** 本次向导已经建成目标时的 id：重试只重跑启动，不再建第二个目标。 */
+const createdGoalId = ref("");
+const goalNote = ref("");
 const ready = computed(() => !!platform.value && !engine.paramsReadFailed[site]);
 let mounted = true;
 onBeforeUnmount(() => { mounted = false; });
@@ -61,6 +65,28 @@ function confirm() {
   };
 }
 
+async function createGoal(params: StartParams) {
+  try {
+    const res = await api.createGoal({
+      title: params.query.trim(),
+      platform: params.site,
+      city: params.city_name || null,
+      query: params.query.trim(),
+      work_mode: params.keyword_search ? "keyword" : "manual",
+      hard_conditions: {
+        city: params.city_name || null,
+        platform: params.site,
+        work_mode: params.keyword_search ? "keyword" : "manual",
+      },
+    });
+    if (!res.ok || !res.goal) throw new Error(res.error || "目标未保存");
+    createdGoalId.value = res.goal.id;
+  } catch (e) {
+    // 目标没建成不阻断开始：本次仍按已确认的条件跑，提示留在确认页上
+    goalNote.value = `目标未保存（${e instanceof Error ? e.message : String(e)}），本次仍可开始。`;
+  }
+}
+
 function edit() {
   snapshot.value = undefined;
   message.value = "";
@@ -73,6 +99,7 @@ async function start(once = false) {
   if (busy.value || !params || !current()) return;
   busy.value = true;
   message.value = "";
+  goalNote.value = "";
   try {
     if (!once) {
       try {
@@ -83,6 +110,8 @@ async function start(once = false) {
         message.value = "参数未保存，条件仍在这里。请重试或仅本次使用。";
         return;
       }
+      // 首次引导确认条件后建目标（YS-10）。失败不阻断开始：只摆一条可见提示。
+      if (!createdGoalId.value) await createGoal(params);
     }
     if (!current()) return;
     const id = await engine.start(params);
@@ -133,6 +162,7 @@ async function start(once = false) {
         </dl>
         <p v-if="!snapshot.keyword_search" class="mt-3">请先在浏览器选好岗位列表，本次只读取当前页</p>
         <p v-if="message" role="alert">{{ message }}</p>
+        <p v-if="goalNote" role="status" class="mt-2 text-xs">{{ goalNote }}</p>
         <div class="flex flex-wrap justify-end gap-2 mt-4">
           <button :disabled="busy" @click="edit">返回修改</button>
           <button v-if="saveFailed" :disabled="busy" @click="start(true)">仅本次使用</button>
