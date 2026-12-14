@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from server import app as server_app
 from src.occupancy import Occupancy
-from src.storage.workspace_store import WorkspaceStore
+from src.storage.workspace_store import WorkspaceStore, load_migrations
 from src.task_service import TaskError, TaskService
 
 TMP_BASE = Path("D:/tmp") if os.name == "nt" else Path(tempfile.gettempdir())
@@ -108,7 +108,8 @@ class TaskServiceTest(unittest.TestCase):
         self.assertEqual([row["attempts"] for row in steps], [1, 0])
 
         versions = self.rows("SELECT version FROM schema_migrations ORDER BY version")
-        self.assertEqual([row["version"] for row in versions], [1, 2, 4])
+        expected = sorted(m.version for m in load_migrations())
+        self.assertEqual([row["version"] for row in versions], expected)
         indexes = self.rows(
             "SELECT name FROM sqlite_master WHERE type = 'index' "
             "AND name = 'one_running_step'"
@@ -386,7 +387,7 @@ class MigrationUpgradeTest(unittest.TestCase):
             # 换成发行包完整清单再 prepare 一次，走的才是升级分支。
             second = WorkspaceStore().prepare()
             self.assertEqual(second["state"], "ready", second)
-            self.assertEqual(second["applied"], [4], second)
+            self.assertEqual(second["applied"], [3, 4], second)
 
             with closing(sqlite3.connect(str(data / "workspace.sqlite3"))) as connection:
                 tables = {
@@ -401,4 +402,4 @@ class MigrationUpgradeTest(unittest.TestCase):
                 ]
         self.assertIn("tasks", tables)
         self.assertIn("task_steps", tables)
-        self.assertEqual(versions, [1, 2, 4])
+        self.assertEqual(versions, [1, 2, 3, 4])
