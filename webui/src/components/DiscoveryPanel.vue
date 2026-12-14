@@ -1,0 +1,470 @@
+<script setup lang="ts">
+/**
+ * 「找新岗位」条件区（YS-23 · ADR-0021）。
+ *
+ * 一条铁律先写在前面：**每次检索是一个 search_id，回包必须对得上**。
+ * 用户改了关键词 / 城市，或者又点了一次检索，旧 search_id 的回包（包括轮询
+ * 迟到的那次）整包丢掉，不许混进当前结果 —— 混一次就等于把别人的岗位当成
+ * 新结果给用户看。
+ *
+ * 两条路线分开说，不合并成一团：
+ * - 平台筛选：关键词、城市 —— 交回给平台自己的搜索框；
+ * - 本地过滤：薪资、经验、学历 —— 采集回来后在本地筛，平台没有这个维度。
+ * 来源不支持的硬条件逐项列在该来源名下（`unsupported` / 能力位为 false），
+ * 不静默丢弃；来源没声明能力位就标「待核实」，不替它猜「支持」。
+ *
+ * 手动路线（小红书这类）：不自动发起搜索，只提示「先在浏览器选好岗位列表，
+ * 本次只读取当前页」，后端回 `manual_required`。
+ */
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { discoveryApi, type DiscoveryConditions, type DiscoverySource, type DiscoveryStatus } from "@/api";
+import { useEngine } from "@/stores/engine";
+
+const engine = useEngine();
+
+/** 条件归属：平台筛选取自平台自己的能力位，本地过滤是采集后本地做。 */
+type ConditionKey = "query" | "city" | "min_monthly_cny" | "experience" | "degree";
+type CapKey = "supports_city" | "supports_salary" | "supports_experience" | "supports_degree";
+
+const HARD_CAPS: { key: ConditionKey; label: string; cap: CapKey }[] = [
+  { key: "city", label: "城市", cap: "supports_city" },
+  { key: "min_monthly_cny", label: "薪资", cap: "supports_salary" },
+  { key: "experience", label: "经验", cap: "supports_experience" },
+  { key: "degree", label: "学历", cap: "supports_degree" },
+];
+
+const DEGREES = ["不限", "大专", "本科", "硕士", "博士"];
+const EXPERIENCES = ["不限", "应届", "1-3年", "3-5年", "5-10年"];
+const SALARY_STEPS = [
+  { label: "不限", value: null },
+  { label: "10K 以上", value: 10000 },
+  { label: "15K 以上", value: 15000 },
+  { label: "20K 以上", value: 20000 },
+  { label: "30K 以上", value: 30000 },
+];
+
+const query = ref(engine.params.query || "");
+const city = ref(engine.params.city_name || "");
+const minMonthly = ref<number | null>(null);
+const experience = ref("不限");
+const degree = ref("不限");
+const advancedOpen = ref(false);
+
+const allPlatforms = computed(() => engine.platforms || []);
+const selected = ref<string[]>(allPlatforms.value.map((p) => p.name));
+// 平台列表是异步读回来的：首帧为空，读到了再默认全选（用户已经动过就不覆盖）
+watch(allPlatforms, (list, prev) => {
+  if (prev.length === 0 && list.length) {
+    if (!selected.value.length) selected.value = list.map((p) => p.name);
+  }
+});
+
+function togglePlatform(name: string) {
+  selected.value = selected.value.includes(name)
+    ? selected.value.filter((n) => n !== name)
+    : [...selected.value, name];
+}
+
+const selectedMeta = computed(() => allPlatforms.value.filter((p) => selected.value.includes(p.name)));
+
+function capOf(platform: string, cap: CapKey): boolean | null | undefined {
+  const p = allPlatforms.value.find((x) => x.name === platform) as any;
+  return p ? p[cap] : undefined;
+}
+
+/** 能力位缺省：`undefined`（后端没这个键）和 `null`（JSON 显式空）都算没声明。 */
+const capUnknown = (v: boolean | null | undefined) => v === undefined || v === null;
+
+/** 提交前就能算出来的「来源不支持」：能力位明确 false 的才叫不支持。 */
+const unsupportedPreview = computed(() =>
+  selectedMeta.value.flatMap((p) =>
+    HARD_CAPS.filter((c) => capOf(p.name, c.cap) === false).map((c) => ({
+      platform: p.name,
+      display: p.display_name,
+      label: c.label,
+      key: c.key,
+    })),
+  ),
+);
+
+/** 能力位缺省（undefined）= 来源没声明，标「待核实」，不替它猜支持。 */
+const unknownPreview = computed(() =>
+  selectedMeta.value.flatMap((p) =>
+    HARD_CAPS.filter((c) => capUnknown(capOf(p.name, c.cap))).map((c) => ({
+      platform: p.name,
+      display: p.display_name,
+      label: c.label,
+    })),
+  ),
+);
+
+/** 条件徽标：写了「平台筛选」就别在本地偷偷再筛一遍，反之亦然。 */
+const conditionBadges = computed(() => {
+  const map: Record<ConditionKey, string> = {
+    query: "平台筛选",
+    city: "平台筛选",
+    min_monthly_cny: "本地过滤",
+    experience: "本地过滤",
+    degree: "本地过滤",
+  };
+  return {
+    map,
+    blocked: (key: ConditionKey) =>
+      HARD_CAPS.filter((c) => c.key === key).some((c) => unsupportedPreview.value.some((u) => u.key === c.key)),
+  };
+});
+
+// ── 检索状态 ──────────────────────────────────────────────────────────
+const sources = ref<DiscoverySource[]>([]);
+const searchId = ref<string | null>(null);
+const busy = ref(false);
+const retrying = ref("");
+const error = ref("");
+const notice = ref("");
+
+/**
+ * 代际守卫：`seq` 一变，之前所有在途回包（start / status / retry）全部作废。
+ * 只靠 `search_id` 比对不够 —— 首次 start 还没回 `search_id` 时也要能作废。
+ */
+let seq = 0;
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+const TERMINAL: DiscoveryStatus[] = ["ok", "failed", "login_required", "manual_required", "cancelled"];
+const needsPoll = (list: DiscoverySource[]) => list.some((s) => !TERMINAL.includes(s.status));
+
+function stopPoll() {
+  if (timer) clearTimeout(timer);
+  timer = null;
+}
+
+/** 条件变了 = 上一轮结果整体作废（清空 + 明说，不留下半截混着看）。 */
+function invalidateFromConditions() {
+  if (!searchId.value && !busy.value && !sources.value.length) return;
+  seq += 1;
+  stopPoll();
+  searchId.value = null;
+  sources.value = [];
+  busy.value = false;
+  retrying.value = "";
+  notice.value = "条件已改：上一次「找新岗位」的回包作废，不会混进当前结果";
+}
+
+watch([query, city, minMonthly, experience, degree], invalidateFromConditions);
+watch(selected, invalidateFromConditions, { deep: true });
+
+function conditions(): DiscoveryConditions {
+  return {
+    query: query.value.trim(),
+    city: city.value.trim(),
+    platforms: [...selected.value],
+    min_monthly_cny: minMonthly.value,
+    experience: experience.value === "不限" ? null : experience.value,
+    degree: degree.value === "不限" ? null : degree.value,
+  };
+}
+
+async function start() {
+  error.value = "";
+  notice.value = "";
+  if (!query.value.trim()) {
+    error.value = "先填关键词：平台侧必须有检索词才会返回岗位";
+    return;
+  }
+  if (!selected.value.length) {
+    error.value = "至少选一个来源，否则这一次检索什么也不会有";
+    return;
+  }
+  seq += 1;
+  const gen = seq;
+  stopPoll();
+  searchId.value = null;
+  sources.value = [];
+  busy.value = true;
+  try {
+    const r = await discoveryApi.start(conditions());
+    if (gen !== seq) return; // 迟到回包：条件已改，整包丢弃
+    searchId.value = r.search_id;
+    sources.value = r.sources || [];
+    if (needsPoll(sources.value)) poll(gen, r.search_id);
+  } catch (e: any) {
+    if (gen === seq) error.value = String(e?.message || e);
+  } finally {
+    if (gen === seq) busy.value = false;
+  }
+}
+
+function poll(gen: number, id: string) {
+  stopPoll();
+  timer = setTimeout(async () => {
+    timer = null;
+    try {
+      const r = await discoveryApi.status(id);
+      if (gen !== seq || id !== searchId.value) return; // 旧 search_id 的轮询回包：丢
+      sources.value = r.sources || [];
+      if (needsPoll(sources.value)) poll(gen, id);
+    } catch {
+      if (gen === seq && id === searchId.value) poll(gen, id);
+    }
+  }, 1200);
+}
+
+const RETRYABLE: DiscoveryStatus[] = ["failed", "login_required"];
+const canRetry = (s: DiscoverySource) => RETRYABLE.includes(s.status);
+
+/** 只重试这一张卡对应的来源；别把 ok 的来源再打一遍。 */
+async function retry(s: DiscoverySource) {
+  if (!searchId.value || !canRetry(s)) return;
+  const id = searchId.value;
+  const gen = seq;
+  retrying.value = s.platform;
+  error.value = "";
+  try {
+    const r = await discoveryApi.retry(id, [s.platform]);
+    if (gen !== seq || id !== searchId.value) return;
+    mergeSources(r.sources || []);
+    if (needsPoll(sources.value)) poll(gen, id);
+  } catch (e: any) {
+    if (gen === seq) error.value = String(e?.message || e);
+  } finally {
+    if (gen === seq) retrying.value = "";
+  }
+}
+
+function mergeSources(next: DiscoverySource[]) {
+  const byPlatform = new Map(sources.value.map((s) => [s.platform, s]));
+  next.forEach((s) => byPlatform.set(s.platform, s));
+  sources.value = sources.value.map((s) => byPlatform.get(s.platform) || s);
+  next
+    .filter((s) => !sources.value.some((x) => x.platform === s.platform))
+    .forEach((s) => sources.value.push(s));
+}
+
+async function cancelAll() {
+  if (!searchId.value) return;
+  const id = searchId.value;
+  const gen = seq;
+  try {
+    await discoveryApi.cancel(id);
+    if (gen !== seq) return;
+    stopPoll();
+    sources.value = sources.value.map((s) =>
+      TERMINAL.includes(s.status) ? s : { ...s, status: "cancelled" as DiscoveryStatus },
+    );
+    notice.value = "已请求取消本次任务；已入库的记录不受影响";
+  } catch (e: any) {
+    if (gen === seq) error.value = String(e?.message || e);
+  }
+}
+
+onBeforeUnmount(() => {
+  seq += 1;
+  stopPoll();
+});
+
+const STATUS_TEXT: Record<DiscoveryStatus, string> = {
+  queued: "排队中",
+  running: "运行中",
+  ok: "成功",
+  failed: "失败",
+  login_required: "未登录",
+  manual_required: "需手动",
+  cancelled: "已取消",
+};
+
+const STATUS_TONE: Record<DiscoveryStatus, string> = {
+  queued: "text-fg-subtle border-bg-border",
+  running: "text-brand border-brand",
+  ok: "text-emerald-500 border-emerald-500/40",
+  failed: "text-red-500 border-red-500/40",
+  login_required: "text-amber-500 border-amber-500/40",
+  manual_required: "text-amber-500 border-amber-500/40",
+  cancelled: "text-fg-subtle border-bg-border",
+};
+
+const MANUAL_HINT = "先在浏览器选好岗位列表，本次只读取当前页";
+const displayName = (name: string) =>
+  allPlatforms.value.find((p) => p.name === name)?.display_name || name;
+const itemsCount = (s: DiscoverySource) => (s.items ? s.items.length : null);
+</script>
+
+<template>
+  <section class="shrink-0 flex flex-col gap-2" data-testid="discovery-panel">
+    <!-- 常用条件：关键词 / 城市 / 来源。剩下的折叠。 -->
+    <div class="flex flex-wrap items-end gap-2">
+      <label class="flex flex-col gap-1">
+        <span class="text-[11px] text-fg-subtle">
+          关键词
+          <span class="text-fg-subtle/70" data-testid="badge-query">· 平台筛选</span>
+        </span>
+        <input
+          v-model="query"
+          data-testid="discovery-query"
+          class="w-48 rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg outline-none focus:border-brand"
+          placeholder="例如 Python"
+        />
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="text-[11px] text-fg-subtle">
+          城市
+          <span class="text-fg-subtle/70" data-testid="badge-city">· 平台筛选</span>
+        </span>
+        <input
+          v-model="city"
+          data-testid="discovery-city"
+          class="w-32 rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg outline-none focus:border-brand"
+          placeholder="不限"
+        />
+      </label>
+      <div class="flex flex-col gap-1">
+        <span class="text-[11px] text-fg-subtle">来源</span>
+        <div class="flex flex-wrap gap-1" data-testid="discovery-platforms">
+          <button
+            v-for="p in allPlatforms"
+            :key="p.name"
+            type="button"
+            :data-platform="p.name"
+            :aria-pressed="selected.includes(p.name)"
+            class="rounded-lg border px-2 py-1 text-[11px] transition-colors"
+            :class="selected.includes(p.name)
+              ? 'border-brand text-brand'
+              : 'border-bg-border text-fg-muted hover:text-fg'"
+            @click="togglePlatform(p.name)"
+          >
+            {{ p.display_name }}
+          </button>
+        </div>
+      </div>
+      <button
+        type="button"
+        data-testid="discovery-advanced-toggle"
+        class="rounded-lg border border-bg-border px-2 py-1 text-[11px] text-fg-muted hover:text-fg"
+        @click="advancedOpen = !advancedOpen"
+      >
+        {{ advancedOpen ? "收起薪资/经验/学历" : "薪资 / 经验 / 学历" }}
+      </button>
+      <button
+        type="button"
+        data-testid="discovery-start"
+        class="rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+        :disabled="busy"
+        @click="start"
+      >
+        {{ busy ? "检索中…" : "开始找新岗位" }}
+      </button>
+      <button
+        v-if="searchId"
+        type="button"
+        data-testid="discovery-cancel"
+        class="rounded-lg border border-bg-border px-2 py-1 text-[11px] text-fg-muted hover:text-fg"
+        @click="cancelAll"
+      >
+        取消本次
+      </button>
+    </div>
+
+    <!-- 折叠区：本地过滤条件，逐项标注归属 -->
+    <div v-if="advancedOpen" class="flex flex-wrap items-end gap-2" data-testid="discovery-advanced">
+      <label class="flex flex-col gap-1">
+        <span class="text-[11px] text-fg-subtle">
+          薪资
+          <span class="text-fg-subtle/70" data-testid="badge-salary">· 本地过滤</span>
+        </span>
+        <select
+          v-model="minMonthly"
+          data-testid="discovery-salary"
+          class="rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg"
+        >
+          <option v-for="o in SALARY_STEPS" :key="String(o.value)" :value="o.value">{{ o.label }}</option>
+        </select>
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="text-[11px] text-fg-subtle">
+          经验
+          <span class="text-fg-subtle/70" data-testid="badge-experience">· 本地过滤</span>
+        </span>
+        <select
+          v-model="experience"
+          data-testid="discovery-experience"
+          class="rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg"
+        >
+          <option v-for="o in EXPERIENCES" :key="o">{{ o }}</option>
+        </select>
+      </label>
+      <label class="flex flex-col gap-1">
+        <span class="text-[11px] text-fg-subtle">
+          学历
+          <span class="text-fg-subtle/70" data-testid="badge-degree">· 本地过滤</span>
+        </span>
+        <select
+          v-model="degree"
+          data-testid="discovery-degree"
+          class="rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg"
+        >
+          <option v-for="o in DEGREES" :key="o">{{ o }}</option>
+        </select>
+      </label>
+      <p class="text-[11px] text-fg-subtle">
+        薪资 / 经验 / 学历是采集后在本地筛的，不改变平台侧搜索范围
+      </p>
+    </div>
+
+    <!-- 来源不支持的硬条件：逐项摆出来，不静默丢弃 -->
+    <ul
+      v-if="unsupportedPreview.length || unknownPreview.length"
+      data-testid="discovery-unsupported"
+      class="flex flex-col gap-0.5 rounded-xl border border-bg-border bg-bg-raised px-3 py-2 text-[11px] text-fg-muted"
+    >
+      <li v-for="u in unsupportedPreview" :key="`u-${u.platform}-${u.key}`" :data-unsupported="`${u.platform}:${u.key}`">
+        {{ u.display }} 不支持「{{ u.label }}」—— 这项对它不生效（不会强行塞给平台）
+      </li>
+      <li v-for="u in unknownPreview" :key="`k-${u.platform}-${u.label}`" :data-unknown="`${u.platform}:${u.label}`">
+        {{ u.display }} 的「{{ u.label }}」能力未声明 —— 待核实
+      </li>
+    </ul>
+
+    <p v-if="notice" data-testid="discovery-notice" class="text-[11px] text-amber-500">{{ notice }}</p>
+    <p v-if="error" data-testid="discovery-error" class="text-[11px] text-red-500">{{ error }}</p>
+
+    <!-- 逐来源状态卡 -->
+    <div v-if="sources.length" data-testid="discovery-sources" class="flex flex-wrap gap-2">
+      <div
+        v-for="s in sources"
+        :key="s.platform"
+        :data-source="s.platform"
+        :data-status="s.status"
+        class="min-w-[180px] flex-1 rounded-xl border border-bg-border bg-bg-panel px-3 py-2"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-medium text-fg">{{ displayName(s.platform) }}</span>
+          <span class="rounded-md border px-1.5 py-0.5 text-[10px]" :class="STATUS_TONE[s.status]">
+            {{ STATUS_TEXT[s.status] }}
+          </span>
+        </div>
+        <p v-if="s.status === 'ok'" data-field="count" class="mt-1 text-[11px] text-fg-subtle">
+          {{ itemsCount(s) === null ? "已返回，条数待结果表确认" : `本次 ${itemsCount(s)} 条` }}
+        </p>
+        <p v-else-if="s.status === 'manual_required'" data-field="manual" class="mt-1 text-[11px] text-fg-muted">
+          {{ s.message || MANUAL_HINT }}
+        </p>
+        <p v-else-if="s.status === 'failed' || s.status === 'login_required'" data-field="reason" class="mt-1 text-[11px] text-fg-muted">
+          {{ s.error || (s.status === "login_required" ? "这个来源还没登录，其他来源不受影响" : "这个来源失败了，其他来源不受影响") }}
+        </p>
+        <p v-else-if="s.status === 'cancelled'" class="mt-1 text-[11px] text-fg-subtle">已取消，未入库的不再写入</p>
+        <p v-else class="mt-1 text-[11px] text-fg-subtle">等待结果…</p>
+        <ul v-if="s.unsupported && s.unsupported.length" data-field="unsupported" class="mt-1 flex flex-col gap-0.5 text-[10px] text-fg-subtle">
+          <li v-for="u in s.unsupported" :key="u">该来源不支持：{{ u }}</li>
+        </ul>
+        <button
+          v-if="canRetry(s)"
+          type="button"
+          :data-retry="s.platform"
+          class="mt-1 rounded-lg border border-bg-border px-2 py-0.5 text-[10px] text-fg-muted hover:text-fg disabled:opacity-50"
+          :disabled="retrying === s.platform"
+          @click="retry(s)"
+        >
+          {{ retrying === s.platform ? "重试中…" : "只重试这个来源" }}
+        </button>
+      </div>
+    </div>
+  </section>
+</template>

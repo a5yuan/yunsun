@@ -1196,3 +1196,90 @@ export const runtimeApi = {
     approvalFetch<RuntimeStateResponse>("/api/runtime/close-behavior", approvalBody({ behavior })),
 };
 
+
+// ── 多平台岗位检索（YS-23）─────────────────────────────────────────
+//
+// 契约（work/legion/echo-ys23a-ui.md 抄自 YS-23 工单，Charlie R2 实现）：
+//
+//   POST /api/discovery/search              → {ok, search_id, sources}
+//   GET  /api/discovery/search/{id}         → {ok, search_id, sources}
+//   POST /api/discovery/search/{id}/retry   → {ok, sources}
+//   POST /api/discovery/search/{id}/cancel  → {ok}
+//
+// 一条不变量写在类型上：**读回包必须带 search_id**。界面靠它丢弃迟到回包
+// （切了关键词之后旧请求的响应必须整包扔掉，不能混进新结果）。
+export type DiscoveryStatus =
+  | "queued"
+  | "running"
+  | "ok"
+  | "failed"
+  | "login_required"
+  | "manual_required"
+  | "cancelled";
+
+export interface DiscoverySource {
+  platform: string;
+  /** 该来源本次的任务号；来源没起来时可能缺 */
+  task_id?: string | null;
+  status: DiscoveryStatus;
+  /** 来源不支持的硬条件（如小红书不支持学历），逐项列出，不静默丢弃 */
+  unsupported?: string[];
+  /** 失败 / 未登录的原因原文；成功时缺省 */
+  error?: string | null;
+  /** 手动路线提示（manual_required 时给用户看的那句话） */
+  message?: string | null;
+  /** 本次任务关联的来源结果（GET 才有） */
+  items?: Job[];
+}
+
+export interface DiscoverySearchResponse {
+  ok: boolean;
+  search_id: string;
+  sources: DiscoverySource[];
+  error?: string;
+}
+
+export interface DiscoveryRetryResponse {
+  ok: boolean;
+  sources?: DiscoverySource[];
+  error?: string;
+}
+
+export interface DiscoveryConditions {
+  query: string;
+  city: string;
+  platforms: string[];
+  /** 薪资下限，元/月；null / 缺省表示不限 */
+  min_monthly_cny?: number | null;
+  experience?: string | null;
+  degree?: string | null;
+}
+
+export const discoveryApi = {
+  /** 发起一次检索；得到 search_id 后所有后续请求都按它走。 */
+  start: (conditions: DiscoveryConditions) =>
+    jsonFetchWithReason<DiscoverySearchResponse>("/api/discovery/search", {
+      method: "POST",
+      body: JSON.stringify(conditions),
+    }),
+
+  /** 读本次任务的逐来源状态（可能含 items）；换关键词后旧 id 的回包要丢掉。 */
+  status: (searchId: string) =>
+    jsonFetchWithReason<DiscoverySearchResponse>(
+      `/api/discovery/search/${encodeURIComponent(searchId)}`
+    ),
+
+  /** 只重试这些来源（失败 / 未登录），其他来源不动。 */
+  retry: (searchId: string, platforms: string[]) =>
+    jsonFetchWithReason<DiscoveryRetryResponse>(
+      `/api/discovery/search/${encodeURIComponent(searchId)}/retry`,
+      { method: "POST", body: JSON.stringify({ platforms }) }
+    ),
+
+  /** 只停本次任务；带 platform 就只停该来源。 */
+  cancel: (searchId: string, platform?: string) =>
+    jsonFetchWithReason<{ ok: boolean }>(
+      `/api/discovery/search/${encodeURIComponent(searchId)}/cancel`,
+      { method: "POST", body: JSON.stringify(platform ? { platform } : {}) }
+    ),
+};
