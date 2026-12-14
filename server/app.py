@@ -46,6 +46,7 @@ from src.email.sender import load_history, record_sent, send_mail
 from src.goal_service import GoalError, GoalService
 from src.history_migration import HistoryError, HistoryMigration
 from src.occupancy import Occupancy
+from src.scheduler import Scheduler, SchedulerError
 from src.task_service import TaskError, TaskService
 from src.update import UpdateError, apply_update, check_latest, download
 
@@ -2561,6 +2562,61 @@ def api_resume_task(task_id: str, body: dict):
         return {"ok": True, "task": _task_service.resume(task_id, body.get("rev"))}
     except TaskError as exc:
         return _task_error_response(exc)
+
+
+@app.post("/api/tasks/{task_id}/takeover")
+def api_takeover_task(task_id: str, body: dict):
+    """用户接管助手任务；原子切到 manual/draining 并删除队列项。"""
+    try:
+        return {
+            "ok": True,
+            "task": _task_service.takeover(task_id, body.get("rev")),
+        }
+    except TaskError as exc:
+        return _task_error_response(exc)
+
+
+# ── 多目标调度（YS-13 A 切片）──────────────────────────────────────────
+# 生产环境不自动轮询；计划到期、反馈或任务结束时由调用方显式唤醒。
+_scheduler = Scheduler(occupancy=_occupancy)
+
+
+def _scheduler_error_response(exc: SchedulerError) -> JSONResponse:
+    payload: dict = {"ok": False, "error": exc.message, "code": exc.code}
+    payload.update(exc.extra)
+    return JSONResponse(status_code=exc.status_code, content=payload)
+
+
+@app.post("/api/scheduler/wake")
+def api_scheduler_wake(body: dict | None = None):
+    """手动唤醒一次调度；``now`` 可注入假时钟，缺省使用 UTC 当前秒。"""
+    payload = body or {}
+    try:
+        result = _scheduler.wake(
+            now=payload.get("now"),
+            reason=str(payload.get("reason") or "manual"),
+        )
+        return {"ok": True, **result}
+    except SchedulerError as exc:
+        return _scheduler_error_response(exc)
+
+
+@app.get("/api/scheduler/queue")
+def api_scheduler_queue():
+    """当前队列与策略；策略附带本窗口已用 / 借用次数。"""
+    try:
+        return {"ok": True, **_scheduler.queue()}
+    except SchedulerError as exc:
+        return _scheduler_error_response(exc)
+
+
+@app.patch("/api/scheduler/policies/{goal_id}")
+def api_scheduler_policy(goal_id: str, body: dict):
+    """创建或局部更新目标调度策略。"""
+    try:
+        return {"ok": True, "policy": _scheduler.set_policy(goal_id, body)}
+    except SchedulerError as exc:
+        return _scheduler_error_response(exc)
 
 
 # ── 审批与全局暂停（YS-12 A 切片）────────────────────────────────────────

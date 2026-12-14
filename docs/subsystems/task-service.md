@@ -2,10 +2,12 @@
 
 ## 职责
 
-- `src/task_service.py`：任务的创建（幂等）、暂停/恢复、步骤检查点、快照与扫描。
+- `src/task_service.py`：任务的创建（幂等）、暂停/恢复、步骤检查点、快照与扫描、
+  用户接管（`takeover`）。
 - `src/storage/migrations/0004_tasks.sql`：`tasks`（任务头）与 `task_steps`（步骤序列）。
 - `server/app.py` 末尾任务段：`GET/POST /api/tasks`、`GET /api/tasks/{id}`、
-  `POST /api/tasks/{id}/pause`、`POST /api/tasks/{id}/resume`。
+  `POST /api/tasks/{id}/pause`、`POST /api/tasks/{id}/resume`、
+  `POST /api/tasks/{id}/takeover`。
 
 不负责：调用适配器、调度、重试退避、外部动作审批、结果核实和 GUI 进度页。
 任务描述「一次执行」，计划固定目标版本与步骤顺序；它不等于目标，也不等于
@@ -21,6 +23,11 @@
   `done` / `failed` / `paused` 都释放占用，跨平台互不阻塞。
 - **暂停先落盘**：`pause` 在事务提交后才返回；返回前数据库已是 `paused`。
   暂停后 `advance` 返回 `409 TASK_NOT_RUNNING`，不会偷偷推进下一步。
+- **接管原子切归属**：`takeover(task_id, rev)` 在同一事务里把
+  `owner` 改为 `manual`、`state` 改为 `draining`、`rev+1`，删除
+  `dispatch_queue` 行，把该任务的 `pending` / `approved` 审批改为 `invalid`，
+  并写 `audit_events`。不释放平台占用：用户可能正在同一浏览器收尾。
+  重复接管返回现状；其他操作改过 rev 时返回 `409 REV_CONFLICT`。
 - **修订号是乐观锁**：`pause` / `resume` / `advance` 的条件更新必须恰好命中
   一行；不匹配返回 `409 REV_CONFLICT` 和 `current_rev`。
 - **同一任务最多一个 running 步骤**：迁移里的部分唯一索引
@@ -43,18 +50,24 @@ start ──> running (rev=0, 第 1 步 running)
             │ resume(rev)            （释放占用）
             ▼
          running (rev+1)
+
+takeover(rev) ──> draining (rev+1, owner=manual)
+                    （删队列项、作废未消费审批；不释放占用；
+                      不能 resume，也不会被调度器再次派发）
 ```
 
-`queued` / `blocked` 已进约束，预留给 B 切片与 YS-12/13；本切片不产生这两个状态。
+`queued` 由调度器消费，`draining` 由 `takeover` 产生；`blocked` 仍预留。
 
 ## 快照契约
 
 ```json
-{"id":"t1","rev":4,"state":"paused","completed":[1],"next":2,"updated_at":1800000000}
+{"id":"t1","rev":4,"state":"paused","owner":"assistant","draining":false,
+ "completed":[1],"next":2,"updated_at":1800000000}
 ```
 
 - `completed`：已提交步骤的 `seq` 升序；
 - `next`：第一个非 `done` 步骤，全部完成时为 `null`；
+- `owner`：`manual` 或 `assistant`；`draining`：是否已由用户接管；
 - `GET /api/tasks` 用 `scan()`：只列未完成任务，按 `updated_at` 倒序。
 
 错误响应统一 `{"ok":false,"error":<文案>,"code":<稳定错误码>,...}`：
@@ -67,6 +80,7 @@ start ──> running (rev=0, 第 1 步 running)
 | `REV_CONFLICT` | 409 | 预期修订号已过期 |
 | `PLATFORM_BUSY` | 409 | 平台被其他任务占用 |
 | `TASK_NOT_RUNNING` / `TASK_NOT_PAUSED` / `TASK_FINISHED` | 409 | 当前状态不允许该操作 |
+| `NOT_ASSISTANT_TASK` | 409 | 只有助手任务可以接管 |
 | `NO_RUNNING_STEP` / `NO_PENDING_STEP` | 409 | 步骤序列被并发修改 |
 | `WORKSPACE_NOT_READY` | 503 | 工作台库不可用 |
 
@@ -88,6 +102,7 @@ server/app.py → src/task_service.py → src/occupancy.py
 | `src/storage/migrations/0004_tasks.sql` | 两张表、部分唯一索引、恢复索引 |
 | `server/app.py` | 文件末尾任务段，先于静态目录挂载注册 |
 | `tests/test_ys11_tasks.py` | 16 条离线用例：服务层 + API + 旧库升级 |
+| `tests/test_ys13_scheduler.py` | 接管与调度联动：rev 冲突、审批作废、重启不重复 |
 
 ## 已知陷阱
 
@@ -97,6 +112,9 @@ server/app.py → src/task_service.py → src/occupancy.py
   `INPUT_CHANGED`。风险分类应由操作注册表判定（B 切片），不能信任传入值。
 - `resume` 的占用检查在写事务之外先做一次，事务内复查 rev；两步之间被抢占
   时返回 `PLATFORM_BUSY` 或 `REV_CONFLICT`，都不会留下半恢复状态。
+- `draining` 状态由 `0009_scheduler.sql` 重建 `tasks` / `task_steps` 后加入；
+  不要改回 `paused`，否则会丢失「已由用户接管」的归属事实。
+- 接管后 `pause` 只返回现状，不改写状态；`resume` / `advance` 都会拒绝。
 - 不要用 `executescript` 应用迁移（见 `workspace_store.split_sql_statements`）。
 
 ## 测试方式
