@@ -898,7 +898,20 @@ export interface HistoryFileRow {
   file?: string;
   kind?: string;
   platform?: string;
+  /** 真接口扫描到的行数 / 键数 */
+  rows?: number;
+  /** 老桩用过的别名 */
   count?: number;
+  sha256?: string;
+  [k: string]: unknown;
+}
+
+/** `platforms` 的两种形状：真接口给对象（带文件/岗位数），旧契约给字符串。 */
+export interface HistoryPlatformRow {
+  platform?: string;
+  name?: string;
+  files?: number;
+  jobs?: number;
   [k: string]: unknown;
 }
 
@@ -908,7 +921,8 @@ export interface HistoryInspectReport {
   writer: HistoryWriter;
   checked_at: number;
   can_switch: boolean;
-  platforms: string[];
+  /** 真接口给 `{platform, files, jobs}`；旧契约给字符串，界面两种都渲染 */
+  platforms: (HistoryPlatformRow | string)[];
   files: HistoryFileRow[];
   jobs: number;
   unrecognized: unknown[];
@@ -991,4 +1005,145 @@ export const historyApi = {
     historyFetch<HistoryRouteResponse>(
       "/api/history/route?platform=" + encodeURIComponent(platform),
     ),
+};
+
+// ---- 审批与全局暂停（YS-12，ADR-0020 决策 12、15）--------------------
+//
+// 外部动作（发邮件、打开沟通）逐项确认：助手只能申请，批准/拒绝与解除暂停
+// 只接受可信桌面入口（后端按 `actor` 判定，越权是 403 FORBIDDEN）。
+//
+// 失败语义与 historyApi 一致：**不抛 HTTP 异常**，把后端的稳定错误码
+// （`code`，例如 `ALREADY_DECIDED` / `EXPIRED` / `PAUSED`）与文案一起回给界面；
+// 只有连不上本地服务时才给 `NETWORK`。界面必须显示错误码，不能谎称成功。
+
+export type ApprovalStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "invalid"
+  | "expired"
+  | "consumed";
+
+/** 附件：只要名字和字节数（服务端不落正文/文件内容）。 */
+export interface ApprovalAttachment {
+  name?: string;
+  size?: number;
+  [k: string]: unknown;
+}
+
+/**
+ * 动作预览。契约里这是「权威草稿」的只读副本：
+ * 邮件要齐 to / cc / bcc / subject / body / attachments 才算信息完整。
+ */
+export interface ApprovalPreview {
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject?: string;
+  body?: string;
+  attachments?: ApprovalAttachment[];
+  [k: string]: unknown;
+}
+
+/**
+ * 一条审批记录。字段名对齐 `src/approval_service.py` 的 `_public()`；
+ * `preview` / `op` / `platform` / `account` 是可选的展示字段——当前后端还
+ * 不回传动作内容，缺了就按「信息不全」禁用确认，不猜内容。
+ */
+export interface ApprovalRecord {
+  id: string;
+  task_id: string;
+  seq: number;
+  draft_rev: number;
+  digest: string;
+  status: ApprovalStatus;
+  /** UTC 整数秒 */
+  expires_at: number;
+  decided_at?: number | null;
+  decided_by?: string | null;
+  consumed_at?: number | null;
+  created_at?: number;
+  /** 动作说明（例如 send_mail）；后端未回传时为空 */
+  op?: string;
+  platform?: string;
+  account?: string;
+  preview?: ApprovalPreview | null;
+  [k: string]: unknown;
+}
+
+export interface ApprovalFailure {
+  ok: false;
+  /** 稳定错误码；连不上时是 `NETWORK`，老后端是 `HTTP_404` */
+  code: string;
+  detail: string;
+  status: number;
+}
+
+export type ApprovalListResponse =
+  | { ok: true; approvals: ApprovalRecord[] }
+  | ApprovalFailure;
+export type ApprovalOneResponse = { ok: true; approval: ApprovalRecord } | ApprovalFailure;
+export type ControlStateResponse = { ok: true; paused: boolean } | ApprovalFailure;
+
+async function approvalFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await reachableFetch(url, init);
+  } catch {
+    return {
+      ok: false,
+      code: "NETWORK",
+      detail: "连不上本地服务，这一步没有生效，稍后重试",
+      status: 0,
+    } as T;
+  }
+  const data: any = await res.json().catch(() => null);
+  if (data && typeof data === "object" && data.ok === true) return data as T;
+  const rawCode = data && typeof data === "object" ? data.code : "";
+  const rawDetail =
+    (data && typeof data === "object" &&
+      (data.error || (typeof data.detail === "string" ? data.detail : ""))) ||
+    `${res.status} ${res.statusText}`;
+  return {
+    ok: false,
+    // 老后端只给 FastAPI 的 `{"detail":"Not Found"}`：补显式状态码，别显示 UNKNOWN
+    code: typeof rawCode === "string" && rawCode ? rawCode : `HTTP_${res.status}`,
+    detail: String(rawDetail || ""),
+    status: res.status,
+  } as T;
+}
+
+function approvalBody(body: Record<string, unknown>): RequestInit {
+  return { method: "POST", body: JSON.stringify(body) };
+}
+
+export const approvalApi = {
+  /** 列出审批记录；`task_id` 可选，界面按目标分组用 `task_id`。 */
+  list: (taskId?: string) =>
+    approvalFetch<ApprovalListResponse>(
+      "/api/approvals" + (taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""),
+    ),
+
+  /** 申请审批（助手也走这条）；内容一变，旧的待审/已批记录立即作废。 */
+  request: (body: Record<string, unknown>) =>
+    approvalFetch<ApprovalOneResponse>("/api/approvals", approvalBody(body)),
+
+  /** 人工批准 / 拒绝；只发一次，界面自己拦重复点击。 */
+  decide: (id: string, decision: "approve" | "reject", draftRev: number) =>
+    approvalFetch<ApprovalOneResponse>(
+      `/api/approvals/${encodeURIComponent(id)}/decide`,
+      approvalBody({ decision, draft_rev: draftRev }),
+    ),
+};
+
+export const controlApi = {
+  /** 全局暂停状态；控制行缺失时后端按暂停处理。 */
+  get: () => approvalFetch<ControlStateResponse>("/api/control"),
+
+  /** 全部暂停：暂停后新的外部动作一律等待（助手也允许紧急刹车）。 */
+  pauseAll: () => approvalFetch<ControlStateResponse>("/api/control/pause_all", approvalBody({})),
+
+  /** 解除暂停：助手调用 403，所以界面必须先二次确认再发。 */
+  resumeAll: () =>
+    approvalFetch<ControlStateResponse>("/api/control/resume_all", approvalBody({})),
 };

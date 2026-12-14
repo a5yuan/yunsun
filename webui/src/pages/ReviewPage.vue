@@ -13,11 +13,15 @@
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
+  approvalApi,
+  controlApi,
   emailApi,
   historyApi,
+  type ApprovalRecord,
   type HistoryDiff,
   type HistoryFileRow,
   type HistoryInspectReport,
+  type HistoryPlatformRow,
   type HistoryRoute,
   type HistoryWriter,
 } from "@/api";
@@ -394,9 +398,349 @@ function historyUnrecognizedLine(item: unknown) {
 
 function historyFileLine(row: HistoryFileRow) {
   const name = row.file || "（未命名）";
-  const bits = [row.platform, typeof row.count === "number" ? `${row.count} 行` : ""];
+  // 真接口给 `rows`（扫描到的行数/键数），老桩给 `count`；两个都认
+  const rows = typeof row.rows === "number" ? row.rows : row.count;
+  const bits = [row.platform, typeof rows === "number" ? `${rows} 行` : ""];
   const rest = bits.filter(Boolean).join(" · ");
   return rest ? `${name}（${rest}）` : name;
+}
+
+/**
+ * 平台清单：真接口给 `{platform, files, jobs}`，老桩/早期契约给字符串数组。
+ * 两种都渲染，避免把对象直接 join 成 `[object Object]`（YS-09 联调复核发现的）。
+ */
+function historyPlatformLine(row: HistoryPlatformRow | string): string {
+  if (typeof row === "string") return row;
+  const name = String(row.platform || row.name || "") || "未识别到平台";
+  const bits = [
+    typeof row.files === "number" ? `${row.files} 个文件` : "",
+    typeof row.jobs === "number" ? `${row.jobs} 个岗位` : "",
+  ].filter(Boolean);
+  return bits.length ? `${name}（${bits.join(" · ")}）` : name;
+}
+
+// ── 待确认 / 逐项确认 / 全部暂停（YS-12）────────────────────────────────
+//
+// 三条硬口径：
+// - 待确认只显示服务端真实记录（`GET /api/approvals`），本地不伪造状态；
+// - 内容不全（服务没回邮件预览、缺收件人/正文/附件清单）就禁用确认，
+//   宁可不发也不猜正文（工单：信息不全时禁用确认，提供返回编辑）；
+// - 「打开沟通」会留下记录：先弹「确认打开沟通」，确认前一个请求都不发。
+const approvals = ref<ApprovalRecord[]>([]);
+const approvalsBusy = ref(false);
+const approvalError = ref<{ code: string; detail: string; status: number } | null>(null);
+const approvalBusy = ref<Record<string, boolean>>({});
+
+interface ApprovalNotice {
+  kind: "ok" | "err";
+  text: string;
+  /** 失败时的稳定错误码；界面必须原样显示，不许说成功 */
+  code?: string;
+}
+
+const approvalNotice = ref<Record<string, ApprovalNotice>>({});
+const approvalConfirm = ref<{ id: string; kind: "reject" | "chat" } | null>(null);
+/** 发件账号（掩码）；待确认卡片上的「平台账号」用它，配置里没有就明说没确认 */
+const approvalAccount = ref("");
+const control = reactive({ paused: false, known: false, busy: false, confirm: false, error: "" });
+
+const platformName = computed(() => {
+  const found = (engine.platforms as ReviewPlatform[]).find((p) => p.name === engine.params.site);
+  return found?.display_name || engine.params.site || "未知平台";
+});
+
+const pendingApprovals = computed(() => approvals.value.filter((a) => a.status === "pending"));
+
+/** 按目标分组：目标就是任务的 task_id（审批记录里唯一稳定的目标标识）。 */
+const approvalGroups = computed(() => {
+  const groups: { target: string; items: ApprovalRecord[]; pending: number }[] = [];
+  const index: Record<string, number> = {};
+  approvals.value.forEach((rec) => {
+    const target = rec.task_id || "（未标注目标）";
+    if (index[target] === undefined) {
+      index[target] = groups.length;
+      groups.push({ target, items: [], pending: 0 });
+    }
+    const group = groups[index[target]];
+    group.items.push(rec);
+    if (rec.status === "pending") group.pending += 1;
+  });
+  return groups;
+});
+
+const approvalsSummary = computed(() => {
+  if (!approvals.value.length) return "0 项";
+  return `待确认 ${pendingApprovals.value.length} 项 · 共 ${approvals.value.length} 条`;
+});
+
+const controlText = computed(() => {
+  if (!control.known) return control.error ? "暂停状态未知" : "暂停状态读取中…";
+  return control.paused ? "已全部暂停" : "派发进行中";
+});
+
+const accountLabel = computed(
+  () => `${platformName.value} · ${approvalAccount.value || "账号未确认"}`,
+);
+
+function stamp(ts?: number | null): string {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function maskAccount(user: string): string {
+  const text = String(user || "").trim();
+  if (!text) return "";
+  const at = text.indexOf("@");
+  if (at <= 0) return text.slice(0, 2) + "***";
+  return text.slice(0, Math.min(3, at)) + "***" + text.slice(at);
+}
+
+const STATUS_TEXT: Record<string, string> = {
+  pending: "待确认",
+  approved: "已确认，等待执行",
+  rejected: "已拒绝，未执行",
+  invalid: "已失效（内容改过）",
+  expired: "已过期",
+  consumed: "已执行",
+};
+
+function approvalStatusText(rec: ApprovalRecord): string {
+  return STATUS_TEXT[rec.status] || rec.status;
+}
+
+/** 动作影响：服务给了 op 就说清楚；没给就明说「没有说明」，不编。 */
+function approvalActionText(rec: ApprovalRecord): string {
+  const op = typeof rec.op === "string" ? rec.op.trim() : "";
+  if (op === "send_mail") return "发送邮件（外部动作，发出后不能撤回）";
+  if (op) return `${op}（外部动作）`;
+  return "外部动作（服务未返回动作说明）";
+}
+
+function approvalJobText(rec: ApprovalRecord): string {
+  const row = rec as Record<string, unknown>;
+  const title = row.job_title || row.target_title;
+  return typeof title === "string" && title ? title : "服务未返回目标岗位";
+}
+
+function approvalExpiryText(rec: ApprovalRecord): string {
+  const left = Math.ceil(rec.expires_at - Date.now() / 1000);
+  if (rec.status !== "pending") return stamp(rec.expires_at);
+  return left > 0
+    ? `${stamp(rec.expires_at)} · 剩 ${Math.floor(left / 60)} 分 ${left % 60} 秒`
+    : `${stamp(rec.expires_at)} · 已到期（需重新预览）`;
+}
+
+interface AttachmentView {
+  name: string;
+  size: string;
+}
+
+function attachmentView(item: unknown): AttachmentView {
+  if (typeof item === "string") return { name: item, size: "大小未知" };
+  const row = (item || {}) as Record<string, unknown>;
+  const name = String(row.name || row.filename || "（未命名）");
+  const size = typeof row.size === "number" ? `${row.size} 字节` : "大小未知";
+  return { name, size };
+}
+
+function recipientText(value?: string[]): string {
+  return Array.isArray(value) && value.length ? value.join("、") : "（无）";
+}
+
+/** 邮箱详情缺哪些字段：缺一个就禁用确认，并要求回去改稿重新申请。 */
+function approvalMissing(rec: ApprovalRecord): string[] {
+  const preview = rec.preview;
+  if (!preview) return ["动作预览（服务未回传）"];
+  const missing: string[] = [];
+  if (!Array.isArray(preview.to) || !preview.to.length) missing.push("收件人");
+  if (!Array.isArray(preview.cc)) missing.push("抄送");
+  if (!Array.isArray(preview.bcc)) missing.push("密送");
+  if (typeof preview.subject !== "string" || !preview.subject.trim()) missing.push("主题");
+  if (typeof preview.body !== "string" || !preview.body.trim()) missing.push("正文");
+  if (!Array.isArray(preview.attachments)) missing.push("附件清单");
+  return missing;
+}
+
+function approvalAttachments(rec: ApprovalRecord): AttachmentView[] {
+  const list = rec.preview?.attachments;
+  return Array.isArray(list) ? list.map(attachmentView) : [];
+}
+
+/** 主按钮只在「待确认 + 内容完整 + 没在提交」时可点；不默认选中、不自动放行。 */
+function canApprove(rec: ApprovalRecord): boolean {
+  return (
+    rec.status === "pending" && !approvalBusy.value[rec.id] && approvalMissing(rec).length === 0
+  );
+}
+
+function approveHint(rec: ApprovalRecord): string {
+  if (rec.status !== "pending") return "这条已经处理过，不能再决定";
+  if (approvalBusy.value[rec.id]) return "正在提交，别重复点";
+  const missing = approvalMissing(rec);
+  if (missing.length) {
+    return `信息不全（缺 ${missing.join("、")}），已禁用确认：请返回编辑后重新申请`;
+  }
+  return "确认后只表示已批准；收到执行回执才算已发送。发出后不能撤回。";
+}
+
+function rejectHint(rec: ApprovalRecord): string {
+  if (rec.status !== "pending") return "这条已经处理过，不能再决定";
+  return approvalBusy.value[rec.id] ? "正在提交" : "拒绝后不会执行这次动作";
+}
+
+function setApprovalBusy(id: string, busy: boolean) {
+  const next = { ...approvalBusy.value };
+  if (busy) next[id] = true;
+  else delete next[id];
+  approvalBusy.value = next;
+}
+
+function setApprovalNotice(id: string, notice: ApprovalNotice | null) {
+  const next = { ...approvalNotice.value };
+  if (notice) next[id] = notice;
+  else delete next[id];
+  approvalNotice.value = next;
+}
+
+let approvalToken = 0;
+
+/** 读服务端审批列表；换平台/切页会作废在途回包，不覆盖当前视图。 */
+async function loadApprovals() {
+  const token = ++approvalToken;
+  approvalsBusy.value = true;
+  const res = await approvalApi.list();
+  if (token !== approvalToken) return;
+  approvalsBusy.value = false;
+  if (!res.ok) {
+    approvalError.value = { code: res.code, detail: res.detail, status: res.status };
+    return;
+  }
+  approvalError.value = null;
+  approvals.value = res.approvals || [];
+}
+
+/** 读全局暂停状态；读不到就写「未知」，不假装在派发。 */
+async function loadControl() {
+  const res = await controlApi.get();
+  if (!res.ok) {
+    control.known = false;
+    control.error = `${res.code} ${res.detail}`.trim();
+    return;
+  }
+  control.known = true;
+  control.paused = !!res.paused;
+  control.error = "";
+}
+
+async function refreshApprovals() {
+  await Promise.all([loadApprovals(), loadControl()]);
+}
+
+/** 决定只发一次：提交中禁用按钮，避免双击批两次。 */
+async function decideApproval(rec: ApprovalRecord, decision: "approve" | "reject") {
+  if (approvalBusy.value[rec.id]) return;
+  if (decision === "approve" && approvalMissing(rec).length) return;
+  approvalConfirm.value = null;
+  setApprovalBusy(rec.id, true);
+  setApprovalNotice(rec.id, null);
+  const res = await approvalApi.decide(rec.id, decision, rec.draft_rev);
+  setApprovalBusy(rec.id, false);
+  if (res.ok) {
+    setApprovalNotice(rec.id, {
+      kind: "ok",
+      text:
+        decision === "approve"
+          ? "已确认，等待执行（收到执行回执才算已发送）"
+          : "已拒绝，未执行",
+    });
+    await loadApprovals();
+    return;
+  }
+  // 失败：详情与编辑稿都保留，显示错误码；已结束的状态刷新列表，不谎称成功
+  setApprovalNotice(rec.id, { kind: "err", text: res.detail, code: res.code });
+  if (["ALREADY_DECIDED", "EXPIRED", "NOT_FOUND", "DRAFT_CHANGED", "DIGEST_CHANGED"].includes(res.code)) {
+    await loadApprovals();
+  }
+}
+
+function approveApproval(rec: ApprovalRecord) {
+  void decideApproval(rec, "approve");
+}
+
+function askReject(rec: ApprovalRecord) {
+  if (rec.status !== "pending" || approvalBusy.value[rec.id]) return;
+  approvalConfirm.value = { id: rec.id, kind: "reject" };
+}
+
+function askOpenChat(rec: ApprovalRecord) {
+  if (rec.status !== "pending" || approvalBusy.value[rec.id]) return;
+  approvalConfirm.value = { id: rec.id, kind: "chat" };
+}
+
+/** 确认之后才发请求：预览/渲染阶段绝不打开页面。 */
+async function openChatFor(rec: ApprovalRecord) {
+  approvalConfirm.value = null;
+  const job = currentJob.value;
+  if (!job) {
+    setApprovalNotice(rec.id, { kind: "err", text: "先选一个岗位，再打开沟通", code: "NO_JOB" });
+    return;
+  }
+  setApprovalBusy(rec.id, true);
+  setApprovalNotice(rec.id, null);
+  try {
+    const res = await reviewApi.focus({ ...idsOf(job), platform: platform.value });
+    if (res.ok) {
+      setApprovalNotice(rec.id, {
+        kind: "ok",
+        text: res.chat?.ok ? "已打开沟通窗口（会留下沟通记录）" : "已定位岗位，未点到「立即沟通」",
+      });
+    } else {
+      setApprovalNotice(rec.id, { kind: "err", text: String(res.error || "定位失败"), code: "FOCUS_FAILED" });
+    }
+  } catch (e) {
+    setApprovalNotice(rec.id, { kind: "err", text: errText(e), code: "NETWORK" });
+  }
+  setApprovalBusy(rec.id, false);
+}
+
+async function pauseAll() {
+  if (control.busy) return;
+  control.busy = true;
+  const res = await controlApi.pauseAll();
+  control.busy = false;
+  if (!res.ok) {
+    control.error = `${res.code} ${res.detail}`.trim();
+    showToast(`暂停失败：${res.code}`, "err");
+    return;
+  }
+  control.known = true;
+  control.paused = !!res.paused;
+  control.error = "";
+  showToast("已全部暂停：新的外部动作不再启动", "ok");
+}
+
+/** 恢复一律二次确认：暂停期间点过「确认」的也不会自动执行。 */
+function askResume() {
+  control.confirm = true;
+}
+
+async function resumeAll() {
+  control.confirm = false;
+  if (control.busy) return;
+  control.busy = true;
+  const res = await controlApi.resumeAll();
+  control.busy = false;
+  if (!res.ok) {
+    control.error = `${res.code} ${res.detail}`.trim();
+    showToast(`恢复失败：${res.code}`, "err");
+    return;
+  }
+  control.known = true;
+  control.paused = !!res.paused;
+  control.error = "";
+  showToast("已恢复派发：仍需单独处理的任务不会自动继续", "ok");
 }
 
 // ── 平台 ────────────────────────────────────────────────────────────────
@@ -638,6 +982,7 @@ watch(
     resetHistoryView();
     void loadHistoryRoute(p);
     void loadPlatformData();
+    void refreshApprovals();
   },
   { immediate: true },
 );
@@ -648,6 +993,8 @@ watch(activePage, (p) => {
   if (p !== "review") return;
   void checkEmailReady();
   void loadPlatformData();
+  // 别的地方可能刚批准/暂停过；回页面就看服务端的当前事实
+  void refreshApprovals();
 });
 
 // ── 列表 / 筛选交互 ─────────────────────────────────────────────────────
@@ -884,9 +1231,12 @@ async function checkEmailReady() {
     const cfg = await emailApi.settings();
     emailReady.value = Boolean(cfg.user && cfg.has_password);
     if (cfg.source === "none") emailReady.value = false;
+    // 待确认卡片要显示「平台账号」：只显示掩码，永不回传授权码
+    approvalAccount.value = maskAccount(cfg.user);
   } catch {
     // 读不到就当没配：宁可多提示一次，也别让人点了发送才发现
     emailReady.value = false;
+    approvalAccount.value = "";
   }
   emailReadyChecked.value = true;
 }
@@ -1261,7 +1611,9 @@ const TABS: { key: ReviewFilter; label: string }[] = [
               · 检查时间 {{ historyCheckedAt(historyReport.checked_at) }}</span>
           </div>
           <div class="history-line">
-            平台：{{ historyReport.platforms.length ? historyReport.platforms.join("、") : "未识别到平台" }}
+            平台：{{ historyReport.platforms.length
+              ? historyReport.platforms.map(historyPlatformLine).join("、")
+              : "未识别到平台" }}
           </div>
           <div class="history-line">
             文件 {{ historyReport.files.length }} 个 · 岗位 {{ historyReport.jobs }} 个 ·
@@ -1345,6 +1697,233 @@ const TABS: { key: ReviewFilter; label: string }[] = [
               >取消回退</button>
             </div>
           </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- 待确认（YS-12）：外部动作逐项确认 + 全部暂停 -->
+    <div class="card approvals-panel shrink-0" data-testid="approvals-panel">
+      <div class="approvals-head">
+        <span class="approvals-title">待确认</span>
+        <span class="approvals-state" data-testid="approvals-summary">{{ approvalsSummary }}</span>
+        <span v-if="approvalsBusy" class="approvals-state">刷新中…</span>
+        <div class="flex-1"></div>
+        <span
+          class="control-state"
+          :class="{ 'is-paused': control.paused }"
+          data-testid="control-state"
+        >{{ controlText }}</span>
+        <button
+          v-if="!control.paused"
+          type="button"
+          class="btn-ghost !py-1.5 text-xs"
+          data-testid="control-pause"
+          :disabled="control.busy || !control.known"
+          title="暂停后新的外部动作不再启动；仍在收尾的会跑完；已发出的内容无法撤回"
+          @click="pauseAll"
+        >全部暂停</button>
+        <button
+          v-else
+          type="button"
+          class="btn-ghost !py-1.5 text-xs"
+          data-testid="control-resume"
+          :disabled="control.busy"
+          title="恢复只解除全局标记，不自动继续任何步骤"
+          @click="askResume"
+        >恢复派发</button>
+        <button
+          type="button"
+          class="btn-ghost !py-1.5 text-xs"
+          data-testid="approvals-refresh"
+          :disabled="approvalsBusy"
+          title="重新读服务端的待确认列表与暂停状态"
+          @click="refreshApprovals"
+        >刷新</button>
+      </div>
+
+      <div class="approvals-body">
+        <div v-if="control.confirm" class="approvals-confirm" role="dialog" data-testid="control-confirm">
+          <div class="approvals-sub">
+            恢复只解除全部暂停：已停止的步骤不会自动继续，仍需单独处理的任务不会自己跑。
+          </div>
+          <div class="flex gap-2">
+            <button type="button" class="btn-ghost !py-1.5 text-xs" data-testid="control-confirm-resume" @click="resumeAll">确认恢复</button>
+            <button type="button" class="btn-ghost !py-1.5 text-xs" @click="control.confirm = false">取消恢复</button>
+          </div>
+        </div>
+
+        <div v-if="control.paused" class="control-note" data-testid="control-note">
+          已全部暂停：新的外部动作不会启动，仍在收尾的动作会跑完，已发出的内容无法撤回。
+          <span v-if="pendingApprovals.length">
+            暂停期间点「确认发送这封邮件」也会被拦下（PAUSED），要发就先恢复派发。
+          </span>
+        </div>
+        <div v-if="control.error" class="approvals-error" role="alert">暂停状态：{{ control.error }}</div>
+
+        <div v-if="approvalError" class="approvals-error" role="alert" data-testid="approvals-error">
+          <div class="approvals-code">错误码 {{ approvalError.code }}</div>
+          <div v-if="approvalError.detail">{{ approvalError.detail }}</div>
+          <div class="approvals-sub">下一步：点「刷新」重试；仍然失败请把错误码连同日志一起反馈。</div>
+        </div>
+
+        <div
+          v-if="!approvals.length && !approvalsBusy && !approvalError"
+          class="empty"
+          data-testid="approvals-empty"
+        >没有需要确认的操作</div>
+
+        <div v-for="group in approvalGroups" :key="group.target" class="approval-group">
+          <div class="approval-group-head" :data-testid="'approval-group-' + group.target">
+            <span class="approval-target">目标 {{ group.target }}</span>
+            <span class="approvals-sub">
+              {{ platformName }} · {{ group.items.length }} 项 · 待确认 {{ group.pending }}
+            </span>
+          </div>
+
+          <div
+            v-for="rec in group.items"
+            :key="rec.id"
+            class="approval-card"
+            :data-testid="'approval-card-' + rec.id"
+            :data-status="rec.status"
+          >
+            <div class="approval-row">
+              <span class="k">平台账号</span>
+              <span class="v">{{ accountLabel }}</span>
+            </div>
+            <div class="approval-row">
+              <span class="k">岗位</span>
+              <span class="v">{{ approvalJobText(rec) }}</span>
+            </div>
+            <div class="approval-row">
+              <span class="k">动作影响</span>
+              <span class="v">{{ approvalActionText(rec) }}</span>
+            </div>
+            <div class="approval-row">
+              <span class="k">过期时间</span>
+              <span class="v" :data-testid="'approval-expiry-' + rec.id">{{ approvalExpiryText(rec) }}</span>
+            </div>
+            <div class="approval-row">
+              <span class="k">状态</span>
+              <span class="v">
+                {{ approvalStatusText(rec) }}
+                · 步骤 {{ rec.seq }} · 草稿修订 {{ rec.draft_rev }}
+                · 摘要 <code>{{ rec.digest.slice(0, 12) }}</code>
+              </span>
+            </div>
+
+            <template v-if="rec.preview">
+              <div class="approval-mail">
+                <div class="approval-row">
+                  <span class="k">收件人</span>
+                  <span class="v">{{ recipientText(rec.preview.to) }}</span>
+                </div>
+                <div class="approval-row">
+                  <span class="k">抄送</span>
+                  <span class="v">{{ recipientText(rec.preview.cc) }}</span>
+                </div>
+                <div class="approval-row">
+                  <span class="k">密送</span>
+                  <span class="v">{{ recipientText(rec.preview.bcc) }}</span>
+                </div>
+                <div class="approval-row">
+                  <span class="k">主题</span>
+                  <span class="v">{{ rec.preview.subject || "（缺主题）" }}</span>
+                </div>
+                <div class="approval-row">
+                  <span class="k">正文</span>
+                  <span class="v"><pre class="approval-body">{{ rec.preview.body || "（缺正文）" }}</pre></span>
+                </div>
+                <div class="approval-row">
+                  <span class="k">附件</span>
+                  <span class="v">
+                    <template v-if="approvalAttachments(rec).length">
+                      <div v-for="(a, i) in approvalAttachments(rec)" :key="'att-' + i">
+                        · {{ a.name }}（{{ a.size }}）
+                      </div>
+                    </template>
+                    <template v-else>无附件</template>
+                  </span>
+                </div>
+              </div>
+            </template>
+
+            <div v-if="approvalMissing(rec).length" class="approval-incomplete" :data-testid="'approval-incomplete-' + rec.id">
+              信息不全：缺 {{ approvalMissing(rec).join("、") }}。已禁用确认，请返回编辑后重新申请。
+            </div>
+
+            <div class="approval-actions">
+              <button
+                type="button"
+                class="btn-primary !py-1.5 text-xs"
+                :data-testid="'approval-approve-' + rec.id"
+                :disabled="!canApprove(rec)"
+                :title="approveHint(rec)"
+                @click="approveApproval(rec)"
+              >确认发送这封邮件</button>
+              <button
+                type="button"
+                class="btn-ghost !py-1.5 text-xs"
+                :data-testid="'approval-reject-' + rec.id"
+                :disabled="rec.status !== 'pending' || !!approvalBusy[rec.id]"
+                :title="rejectHint(rec)"
+                @click="askReject(rec)"
+              >拒绝</button>
+              <button
+                v-if="channel !== 'email'"
+                type="button"
+                class="btn-ghost !py-1.5 text-xs"
+                :data-testid="'approval-chat-' + rec.id"
+                :disabled="rec.status !== 'pending' || !!approvalBusy[rec.id]"
+                title="打开沟通会留下记录，先弹确认再发请求"
+                @click="askOpenChat(rec)"
+              >打开沟通</button>
+              <span v-if="approvalBusy[rec.id]" class="approvals-sub">提交中…</span>
+            </div>
+
+            <div
+              v-if="approvalConfirm && approvalConfirm.id === rec.id"
+              class="approvals-confirm"
+              role="dialog"
+              :data-testid="'approval-confirm-' + rec.id"
+            >
+              <template v-if="approvalConfirm.kind === 'reject'">
+                <div class="approvals-sub">拒绝后这次动作不会执行，状态记为「已拒绝，未执行」。</div>
+                <div class="flex gap-2">
+                  <button type="button" class="btn-ghost !py-1.5 text-xs" @click="decideApproval(rec, 'reject')">确认拒绝</button>
+                  <button type="button" class="btn-ghost !py-1.5 text-xs" @click="approvalConfirm = null">取消</button>
+                </div>
+              </template>
+              <template v-else>
+                <div class="approvals-sub">
+                  确认打开沟通：会真实点开聊天窗并留下沟通记录，不能撤回。
+                </div>
+                <div class="flex gap-2">
+                  <button type="button" class="btn-ghost !py-1.5 text-xs" :data-testid="'approval-chat-confirm-' + rec.id" @click="openChatFor(rec)">确认打开沟通</button>
+                  <button type="button" class="btn-ghost !py-1.5 text-xs" @click="approvalConfirm = null">取消</button>
+                </div>
+              </template>
+            </div>
+
+            <div
+              v-if="approvalNotice[rec.id]"
+              class="approval-notice"
+              :class="approvalNotice[rec.id].kind === 'ok' ? 'is-ok' : 'is-err'"
+              role="alert"
+              :data-testid="'approval-notice-' + rec.id"
+            >
+              <span v-if="approvalNotice[rec.id].code" class="approvals-code">
+                错误码 {{ approvalNotice[rec.id].code }}
+              </span>
+              {{ approvalNotice[rec.id].text }}
+              <button
+                v-if="approvalNotice[rec.id].code"
+                type="button"
+                class="btn-ghost !py-1 text-xs"
+                @click="refreshApprovals"
+              >重试</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -1799,6 +2378,164 @@ const TABS: { key: ReviewFilter; label: string }[] = [
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
+}
+
+/* ── 待确认 / 全部暂停（YS-12）── */
+.approvals-panel {
+  padding: 0;
+  overflow: hidden;
+}
+.approvals-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+}
+.approvals-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  flex-shrink: 0;
+}
+.approvals-state {
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+.control-state {
+  font-size: 12px;
+  color: var(--success);
+}
+.control-state.is-paused {
+  color: var(--danger);
+  font-weight: 600;
+}
+.approvals-body {
+  padding: 0 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--glass-border);
+  padding-top: 10px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.approvals-sub {
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+.control-note {
+  border: 1px solid var(--warn, #b7791f);
+  border-radius: var(--radius-md, 8px);
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.approvals-error {
+  border: 1px solid var(--danger-border, rgba(200, 60, 60, 0.5));
+  border-radius: var(--radius-md, 8px);
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--fg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.approvals-code {
+  font-weight: 600;
+  color: var(--danger);
+  margin-right: 6px;
+}
+.approvals-confirm {
+  border: 1px dashed var(--glass-border);
+  border-radius: var(--radius-md, 8px);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.approval-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.approval-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  border-bottom: 1px solid var(--glass-border);
+  padding-bottom: 4px;
+}
+.approval-target {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.approval-card {
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 8px);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.approval-card[data-status="pending"] {
+  border-color: var(--accent);
+}
+.approval-row {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.approval-row .k {
+  flex: 0 0 64px;
+  color: var(--fg-subtle);
+}
+.approval-row .v {
+  color: var(--fg);
+  word-break: break-word;
+  min-width: 0;
+}
+.approval-mail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-top: 1px dashed var(--glass-border);
+  padding-top: 6px;
+  margin-top: 2px;
+}
+.approval-body {
+  margin: 0;
+  font-family: inherit;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.approval-incomplete {
+  font-size: 12px;
+  color: var(--warn, #b7791f);
+}
+.approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.approval-notice {
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.approval-notice.is-ok {
+  color: var(--success);
+}
+.approval-notice.is-err {
+  color: var(--danger);
 }
 
 /* 邮件弹窗 */

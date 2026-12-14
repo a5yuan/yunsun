@@ -191,3 +191,31 @@ Connection timed out`（CDP 连接 30 秒无响应），但 `page-text.txt` 里�
 - 登录等待是状态注入，不是真登录失效链路；CDP 注入点写在 `state_login()` 里。
 - 图里右下角「使用边界与风险 · 了解详情」浮在「导出 CSV」上方（见岗位页截图），
   是既有布局问题，不在 YS-03/04 范围内。
+
+## 组件级证据（YS-12-C，2026-12-14）：待确认列表 / 全部暂停
+
+本组两张图**不是**真桌面端：走 vite lib build + Playwright 加载 `ReviewPage.vue`，
+`approvalApi` / `controlApi` / `reviewApi` / `emailApi` 全部是**桩**，
+`BOSS_DATA_DIR` / `BOSS_APPDATA_DIR` 指向临时目录，不启后端、不联网、不发送。
+
+| 图 | 内容 | 接口 |
+|---|---|---|
+| `ys-12-approvals.png` | 待确认按目标（task_id）分组；一条完整可确认（收件人/抄送/密送/主题/正文/附件名+大小），一条信息不全被禁用，一条已过期 | 桩（`approvalApi.list`） |
+| `ys-12-pause.png` | 已全部暂停 + 状态条 + 「暂停期间点确认也会被拦下（PAUSED）」提示 | 桩（`controlApi.get/pauseAll`） |
+
+重拍：
+
+```bash
+YS12_CAPTURE=1 python scripts/run_tests.py \
+  tests.test_ys12_approvals_ui.TestApprovalsUi.test_capture_screenshots_when_requested -v
+```
+
+**同一次交付里还有真接口证据**（不是图，是断言）：`tests/test_ys12_approvals_ui.py`
+的 `TestApprovalsRealHttpSmoke` 直接跑 `server.app.app`（TestClient），覆盖
+`GET /api/approvals` / `POST /api/approvals` / `decide` / `GET|POST /api/control*`
+的字段形状与错误码。图的局限：真接口当前**不回传 `op` / `preview`**，
+所以真服下的卡片一律落到「信息不全 → 禁用确认」分支；完整邮件详情的渲染
+只有桩能演示，等后端补预览字段后重拍一张真接口截图。
+
+YS-09 的联调复核同样不在图里：`tests/test_ys09_real_api_smoke.py` 用真后端走
+inspect→stage→activate→route→rollback，结论见 `docs/tickets/YS-09.md`。
