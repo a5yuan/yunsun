@@ -46,6 +46,14 @@ class GoalError(Exception):
         self.extra = dict(extra or {})
 
 
+def _first(body: dict[str, Any], *names: str) -> Any:
+    """按顺序取第一个非 None 字段；用于首次引导的字段别名。"""
+    for name in names:
+        if body.get(name) is not None:
+            return body[name]
+    return None
+
+
 def _text(value: Any, field: str, *, required: bool = False) -> str | None:
     if value is None:
         if required:
@@ -215,8 +223,19 @@ class GoalService:
         if not isinstance(body, dict):
             raise GoalError("INVALID_REQUEST", "请求体必须是对象")
         title = _text(body.get("title"), "title", required=True)
-        platform = _text(body.get("platform"), "platform", required=True)
-        fields = {name: _text(body.get(name), name) for name in _TEXT_FIELDS}
+        # 首次引导直接提交 site / city_name / keyword_search，这里做别名兼容；
+        # 固定契约的 platform / city / work_mode 优先。
+        platform = _text(_first(body, "platform", "site"), "platform", required=True)
+        fields = {
+            "city": _text(_first(body, "city", "city_name"), "city"),
+            "query": _text(body.get("query"), "query"),
+            "work_mode": _text(body.get("work_mode"), "work_mode"),
+            "resume_path": _text(body.get("resume_path"), "resume_path"),
+        }
+        if fields["work_mode"] is None and "keyword_search" in body:
+            fields["work_mode"] = (
+                "keyword_search" if body.get("keyword_search") is True else "manual"
+            )
         hard = _hard_conditions(body.get("hard_conditions"))
 
         now = int(time.time())

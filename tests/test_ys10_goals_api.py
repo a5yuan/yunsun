@@ -110,6 +110,23 @@ class GoalsApiTest(unittest.TestCase):
             ],
         )
 
+    def test_first_run_wizard_field_aliases(self):
+        response = self.client.post(
+            "/api/goals",
+            json={
+                "title": "前端开发",
+                "site": "boss",
+                "city_name": "杭州",
+                "query": "前端开发",
+                "keyword_search": True,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        goal = response.json()["goal"]
+        self.assertEqual(goal["platform"], "boss")
+        self.assertEqual(goal["city"], "杭州")
+        self.assertEqual(goal["work_mode"], "keyword_search")
+
     def test_empty_goals_returns_array_and_keeps_config_untouched(self):
         self.assertEqual(self.goals(), [])
         self.assertFalse((self.data / "config.yaml").exists())

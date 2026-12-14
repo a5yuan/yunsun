@@ -138,4 +138,4 @@ curl -i -X POST http://127.0.0.1:8761/api/goals \
 - 暂停/恢复不改版本；进程重启后目标与版本仍从 SQLite 读回；
 - 未知 id 返回 404，缺字段返回 400，`/api/start-params` 行为未改动。
 
-自动化回归：`scripts/run_tests.py tests.test_ys10_goals_api -v` → 12 条全绿。
+自动化回归：`scripts/run_tests.py tests.test_ys10_goals_api -v` → 13 条全绿。

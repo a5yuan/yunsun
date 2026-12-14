@@ -52,7 +52,7 @@ PATCH hard_conditions（内容变化）
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/goals` | `{ok:true, goals:[Goal]}`；无目标时 `goals=[]`，不强制补填 |
-| POST | `/api/goals` | 必填 `title` / `platform`；其余字段可省略；成功返回 `{ok:true, goal}` |
+| POST | `/api/goals` | 必填 `title` / `platform`；其余字段可省略；成功返回 `{ok:true, goal}`。首次引导可用别名：`site`→`platform`、`city_name`→`city`、`keyword_search:true`→`work_mode:"keyword_search"`（false 为 `manual`） |
 | PATCH | `/api/goals/{id}` | 可改 `status` / `title` / `city` / `query` / `work_mode` / `resume_path` / `hard_conditions`；硬条件变化需 `confirm:true` |
 | GET | `/api/goals/{id}/versions` | `{ok:true, versions:[{version, hard_conditions, created_at}]}`，版本倒序 |
 
