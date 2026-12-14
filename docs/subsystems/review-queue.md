@@ -37,18 +37,25 @@
 - 不触发沟通 / 发送，`drafted` 不转 `submitted`。
 - 路由保留旧字段与状态码：`jobs/file/files`、`ok/record/error`；未知平台在 `/api/results` 仍先 `_require_platform` 再进服务（避免 `load_config` 建垃圾目录）。
 
-## 历史导入（YS-09-A）
+## 历史导入与切换（YS-09）
 
-旧 `jobs_*.json` / `tracking.json` 到工作台候选区的入口。A 切片只做检查与
-候选写入；切换、回退和跨进程单写锁属于 YS-09-B。
+旧 `jobs_*.json` / `tracking.json` 到工作台候选区的入口。A 切片负责检查和
+候选写入；B 切片负责切换、回退、取消导入和旧写入方闸门。写入方按平台
+记录在 `history_route(platform, writer, batch_id, activated_at)`，一个平台
+同一时刻只有一个权威写入方。
 
 | 入口 | 响应 |
 |---|---|
 | `GET /api/history/inspect` | `{ok:true, report}`；`report` 含 `batch_id`、`checked_at`、`writer`、`platforms`、`files`、`jobs`、`unrecognized`、`diffs`、`can_switch` |
 | `POST /api/history/stage {batch_id}` | `{ok:true, staged, jobs}`；`staged` 是相对文件路径列表 |
+| `POST /api/history/activate {batch_id}` | `{ok:true, route}`；`route` 含 `writer`、`batch_id`、`activated_at`、`platforms` |
+| `POST /api/history/rollback {platform}` | `{ok:true, route}`；`route` 是该平台单条路由 |
+| `GET /api/history/route?platform=` | `{ok:true, route}`；没有路由时 `writer=legacy`、`batch_id=null` |
+| `POST /api/history/discard {batch_id}` | `{ok:true, discarded, occurrences}`；只删该批候选 |
 
-失败返回 `{ok:false, error, detail?}`。源文件在 inspect 后变化时 `stage`
-返回 409 `SOURCE_CHANGED`；工作台已切到 SQLite 时返回 409 `ALREADY_ACTIVE`。
+失败返回 `{ok:false, error, detail?}`。源文件在 inspect 后变化时返回 409
+`SOURCE_CHANGED`；候选区仍有差异时 `activate` 返回 409 `DIFF_BLOCKED`；
+已切换或回退过的数据返回 409 `ALREADY_ACTIVE` / `ROLLBACK_PROTECTED`。
 
 - **inspect 只读**：只扫描 `output/{platform}/jobs_*.json` 与
   `output/{platform}/tracking.json`，不建库、不写库、不删源文件。
@@ -59,10 +66,23 @@
 - **稳定键**：BOSS 用 `encrypt_job_id`。只有易变 `security_id` 的条目进
   `unrecognized` 待核实，不猜、不导入；孤立 tracking 项、未知状态和损坏
   文件同样阻断 `can_switch`。
-- **stage 幂等**：经 `WorkspaceStore.prepare()` 应用 `0003_history.sql`，在
-  一个 `BEGIN IMMEDIATE` 事务里整体替换 `jobs` / `job_occurrences` /
-  `job_reviews` 候选区，重复 stage 同一批的岗位数、出现次数和状态一致。
-  只写候选区，不写 `history_route`。
+- **stage 幂等**：经 `WorkspaceStore.prepare()` 应用 `0003_history.sql` 与
+  `0008_history_route_platform.sql`，在一个 `BEGIN IMMEDIATE` 事务里整体
+  替换 `jobs` / `job_occurrences` / `job_reviews` 候选区，重复 stage 同一批
+  的岗位数、出现次数和状态一致。`job_occurrences.batch_id` 记录候选批次，
+  `discard` 只按这个标记删；任何路由行存在后 stage 拒绝覆盖。
+- **activate**：在跨进程 `workspace.lock` 内重新 `inspect()`，批次对不上返回
+  `SOURCE_CHANGED`，`can_switch=false` 返回 `DIFF_BLOCKED`；同一事务给批次
+  涉及的每个平台写 `writer='sqlite'`。同平台重复 activate 返回
+  `ALREADY_ACTIVE`，不会产生第二个写入方。
+- **rollback**：只把 `history_route.writer` 改回 `legacy`，保留
+  `jobs` / `job_occurrences` / `job_reviews` 里的新记录；重启后路由仍在。
+  回退后旧写入方恢复，但 stage / discard 拒绝覆盖这批保留下来的数据。
+- **单写闸门**：`review_service.set_tracking` 在写 `tracking.json` 前持锁
+  复查路由；`writer='sqlite'` 时返回 `{ok:false, error:"WRITER_LEGACY_DISABLED"}`，
+  不双写。`list_tracking` 仍返回旧状态库，服务层读不受影响。
+- **discard**：只删 `job_occurrences.batch_id` 等于目标批次的行，再清掉没有
+  occurrence 的 `jobs` / `job_reviews`；不删源文件，也不删已切换/回退的数据。
 - **状态映射**：`shortlisted → drafted=1`，`applied → submitted=1`，
   `new/skipped → 0/0`；草稿不折算成提交。`review_json` 只保留
   `status/note/updated_at/reply_*` 白名单字段。
@@ -77,11 +97,14 @@ webui/src/pages/ReviewPage.vue
   → webui/src/utils/reviewApi.ts
   → /api/results, /api/tracking, /api/focus, /api/greet,
     /api/ai/plan, /api/ai/screen, /api/ai/fill, /api/ai/greeting,
-    /api/email/preview, /api/email/send, /api/email/status, /api/email/settings
+    /api/email/preview, /api/email/send, /api/email/status, /api/email/settings,
+    /api/history/inspect, /api/history/stage, /api/history/activate,
+    /api/history/rollback, /api/history/route, /api/history/discard
 server/review.html → 同一批接口（旧版，待删除）
 server/app.py → src.review_service, src.runtime, src.tracking, src.core.browser,
                 src.utils.browser_behavior, src.config, src.history_migration
-src.review_service → src.config, src.runtime, src.tracking（server.tracer 仅在函数内延迟 import）
+src.review_service → src.config, src.runtime, src.tracking, src.history_migration
+                     （server.tracer 仅在函数内延迟 import）
 src.history_migration → src.app_paths, src.storage.workspace_store, src.tracking
 src.tracking → src.config（延迟 import）
 ```
@@ -99,8 +122,9 @@ FastAPI / 浏览器。
 | `server/review.html` | 旧独立复核页（仍可用，验收后删除） |
 | `src/tracking.py` | `Tracker`：读 / 写 `tracking.json` |
 | `src/review_service.py` | 历史读取 / 复核状态的服务层（YS-06），不依赖 HTTP |
-| `src/history_migration.py` | YS-09-A：旧 jobs/tracking 只读检查与候选区导入 |
-| `src/storage/migrations/0003_history.sql` | YS-09：`jobs` / `job_occurrences` / `job_reviews` / `history_route` |
+| `src/history_migration.py` | YS-09：检查、候选区导入、activate / rollback / discard 与路由 |
+| `src/storage/migrations/0003_history.sql` | YS-09-A：`jobs` / `job_occurrences` / `job_reviews` / 初始路由表 |
+| `src/storage/migrations/0008_history_route_platform.sql` | YS-09-B：路由改按 `platform`，occurrence 增加 `batch_id` |
 | `server/app.py` | `track_key`、`_job_files`、`_find_job`、`_with_browser`、`/api/focus`、`/api/greet` |
 | `src/adapters/boss.py` | `click_card`：Vue 点击优先，DOM 兜底（`/api/focus` 调用） |
 | `output/{platform}/tracking.json` | 状态库（不入库），BOSS 为 `output/boss/tracking.json` |
