@@ -44,10 +44,16 @@ from src.email.routing import draft_for_job
 from src.email.sender import load_history, record_sent, send_mail
 from src.update import UpdateError, apply_update, check_latest, download
 
+from src.occupancy import Occupancy
+
 from .session import session
 from .tracer import tracer
 
 app = FastAPI(title="云隼 GUI")
+
+# 进程内平台占用登记表：采集 / 独立填充 / 单次页面操作 / 邮件批量发送共用。
+# 同一平台只放行一个，跨平台各占各的。用法见 src/occupancy.py。
+_occupancy = Occupancy()
 
 # 开发期前端跑在 Vite (5173)，放开跨域便于联调
 app.add_middleware(
@@ -271,6 +277,37 @@ def api_refresh_cities(browser_type: str = "chrome"):
     return {"ok": True, "cities": cities}
 
 
+# 占用类型 -> 给用户看的短语。采集 / 填充 / 单次操作共用一套冲突文案，
+# 前端只负责展示 error，不再按入口各猜一句。
+_OCCUPANCY_PHRASES = {
+    "collect": "正在采集",
+    "fill": "正在填充",
+    "email": "正在发送邮件",
+    "action": "正在操作页面",
+}
+# 采集线程退出后轮询 running_for 的间隔。Session 不暴露线程句柄，
+# running_for 是「清理已完成」的公开信号（任务移入终态后才变 False）。
+_COLLECT_RELEASE_POLL = 0.2
+
+
+def _occupancy_error(holder: dict) -> str:
+    """把登记表里的持有者翻译成一句用户能照着做的话。"""
+    phrase = _OCCUPANCY_PHRASES.get(str(holder.get("kind") or ""), "正在运行任务")
+    return f"{_platform_label(holder.get('platform'))}{phrase}，结束后再试"
+
+
+def _release_collect_when_done(platform: str, task_id: str) -> None:
+    """采集线程结束后按 task_id 释放占用。
+
+    只在 ``running_for`` 变 False（Session 已把任务移入终态）之后释放，
+    用户按下停止但线程还没退出时不提前放行。迟到的清理按持有者 ID 释放，
+    不会误删随后新任务登记的占用。
+    """
+    while session.running_for(platform):
+        time.sleep(_COLLECT_RELEASE_POLL)
+    _occupancy.release(platform, task_id)
+
+
 @app.post("/api/start")
 def api_start(params: StartParams):
 # 手动模式：用户已在浏览器里做完搜索/筛选，不在这里重复校验
@@ -278,13 +315,35 @@ def api_start(params: StartParams):
     platform = body.pop("platform", None)
     if platform:
         body["site"] = platform
+    platform_key = str(body.get("site") or DEFAULT_PLATFORM).strip() or DEFAULT_PLATFORM
+    body["site"] = platform_key
     # start_scope 有副作用（开启追踪作用域），返回值这里用不到，不要改成删掉调用
     tracer.start_scope("collect-start")
     tracer.entry("app.py:api_start", "分析任务启动", params.model_dump(), scope="collect-start")
+    # 先登记再启动线程：task_id 由 Session.start 生成，先用临时令牌占位，
+    # 拿到真实 task_id 后换绑，之后清理都按 task_id 释放。
+    owner = f"collect-{uuid.uuid4().hex[:10]}"
+    conflict = _occupancy.acquire(platform_key, owner, "collect")
+    if conflict:
+        return {"ok": False, "error": _occupancy_error(conflict)}
     try:
         task_id = session.start(body)
-    except RuntimeError as exc:
-        return {"ok": False, "error": str(exc)}
+    except Exception as exc:
+        # 启动失败（含同平台已有任务 / 线程起不来）立即撤销登记，不留幽灵锁。
+        _occupancy.release(platform_key, owner)
+        if isinstance(exc, RuntimeError):
+            return {"ok": False, "error": str(exc)}
+        raise
+    if not _occupancy.rebind(platform_key, owner, task_id):
+        # 正常情况下不会发生；登记若在启动期间被换掉，宁可停下任务也不裸跑。
+        session.stop(task_id)
+        return {"ok": False, "error": "任务占用登记失效，请重试"}
+    threading.Thread(
+        target=_release_collect_when_done,
+        args=(platform_key, task_id),
+        name=f"occ_watch:{task_id}",
+        daemon=True,
+    ).start()
     return {"ok": True, "task_id": task_id}
 
 
@@ -558,9 +617,26 @@ def _platform_label(platform: str | None) -> str:
 
 
 def _with_browser(fn, prefer_chat: bool = False, platform: str | None = None):
-    """连接到正在运行的调试浏览器，执行 fn(bm, page)。"""
-    if session.running_for(platform):
+    """连接到正在运行的调试浏览器，执行 fn(bm, page)。
+
+    单次定位 / 填招呼语也占平台：请求期间不许同平台采集或填充启动，
+    否则真实前台操作会被另一条链路切走。占用在请求结束时释放。
+    """
+    platform_key = str(platform or "").strip() or DEFAULT_PLATFORM
+    if session.running_for(platform_key):
         return {"ok": False, "error": "该平台采集任务正在运行，请先停止再定位"}
+    action_id = f"action-{uuid.uuid4().hex[:10]}"
+    conflict = _occupancy.acquire(platform_key, action_id, "action")
+    if conflict:
+        return {"ok": False, "error": _occupancy_error(conflict)}
+    try:
+        return _with_browser_locked(fn, prefer_chat, platform_key)
+    finally:
+        _occupancy.release(platform_key, action_id)
+
+
+def _with_browser_locked(fn, prefer_chat: bool, platform: str | None):
+    """``_with_browser`` 的本体；占用已由调用方持有。"""
     try:
         adapter = create_adapter(platform)
     except ValueError as exc:
@@ -867,61 +943,82 @@ def api_ai_greeting(body: AiGreetingBody):
 def api_ai_fill(body: AiFillBody):
     """批量填充：逐条点「立即沟通」并把招呼语填进输入框（不发送）。"""
     platform = (body.platform or "").strip() or DEFAULT_PLATFORM
-    # 同平台的采集与填充会抢同一个浏览器窗口，必须互斥；不同平台各用各的窗口，允许并行。
-    if session.running_for(platform):
-        return {"ok": False, "error": f"{_platform_label(platform)}采集任务运行中，先停下再填充"}
-    # 「批量填充已在运行」也只在同平台内成立。
-    if _platform_fill_running(platform):
-        return {"ok": False, "error": f"{_platform_label(platform)}批量填充已在运行"}
-    from src.ai.dispatch import dispatch
-    from src.ai.pipeline import load_plan, save_plan
-    try:
-        path = _ai_plan_path(body.file, platform)
-        plan = load_plan(path)
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)}
-
-    items = [it for it in plan.get("items", [])
-             if it.get("status") == "planned" and it.get("dispatch") != "done"]
-    if body.limit:
-        items = items[:body.limit]
-    if not items:
-        return {"ok": False, "error": "计划里没有待填充的岗位"}
-
     fill_id = f"fill-{uuid.uuid4().hex[:10]}"
-    state = {"task_id": fill_id, "platform": platform, "running": True, "done": 0,
-             "total": len(items), "ok": 0, "failed": 0, "log": [], "error": "",
-             "failed_stage": None, "finished": False}
-    _ai_fills.setdefault(platform, {})[fill_id] = state
-    _latest_fill_ids[platform] = fill_id
-
-    def _run():
-        def _log(msg):
-            state["log"].append(str(msg)[:200])
-            if len(state["log"]) > 200:
-                state["log"] = state["log"][-100:]
+    # 与采集共用一张登记表：同平台只能有一个占用浏览器的任务，跨平台各占各的。
+    # 检查与写入在同一把短锁内完成，双击 / 并发请求只有一条能过。
+    conflict = _occupancy.acquire(platform, fill_id, "fill")
+    if conflict:
+        return {"ok": False, "error": _occupancy_error(conflict)}
+    started = False
+    try:
+        # 兼容旧状态表：绕过 /api/start 直接登记的填充仍要被拦住。
+        # 同平台的采集与填充会抢同一个浏览器窗口，必须互斥；不同平台允许并行。
+        if session.running_for(platform):
+            return {"ok": False, "error": f"{_platform_label(platform)}采集任务运行中，先停下再填充"}
+        if _platform_fill_running(platform):
+            return {"ok": False, "error": f"{_platform_label(platform)}批量填充已在运行"}
+        from src.ai.dispatch import dispatch
+        from src.ai.pipeline import load_plan, save_plan
         try:
-            gap = (body.gap_min, body.gap_max) if (body.gap_min and body.gap_max) else None
-            params = session.params() or {}
-            bt = body.browser_type or params.get("browser_type") or "chrome"
-            runtime = get_runtime(platform, bt)
-            stats = dispatch(items, browser_type=bt, gap=gap, on_event=_log,
-                             tracker=runtime.tracker, platform=platform)
-            state["ok"] = stats.get("ok", 0)
-            state["failed"] = stats.get("failed", 0)
-            from src.ai.pipeline import apply_outcomes
-            apply_outcomes(plan, stats)
-            save_plan(plan, path)
+            path = _ai_plan_path(body.file, platform)
+            plan = load_plan(path)
         except Exception as exc:  # noqa: BLE001
-            state["error"] = str(exc)
-            state["failed_stage"] = "fill"
-            tracer.entry("app.py:api_ai_fill", "批量填充失败", {"error": str(exc)}, scope="error")
-        finally:
-            state["running"] = False
-            state["finished"] = True
+            return {"ok": False, "error": str(exc)}
 
-    threading.Thread(target=_run, name=f"ai_fill:{fill_id}", daemon=True).start()
-    return {"ok": True, "total": len(items), "task_id": fill_id}
+        items = [it for it in plan.get("items", [])
+                 if it.get("status") == "planned" and it.get("dispatch") != "done"]
+        if body.limit:
+            items = items[:body.limit]
+        if not items:
+            return {"ok": False, "error": "计划里没有待填充的岗位"}
+
+        # 参数在请求时取快照，线程里不再读 session / 全局可变配置：
+        # 另一个平台改参数或启动新任务都不能影响这一批的浏览器选择。
+        snapshot = dict(session.params() or {})
+        browser_type = body.browser_type or snapshot.get("browser_type") or "chrome"
+
+        state = {"task_id": fill_id, "platform": platform, "running": True, "done": 0,
+                 "total": len(items), "ok": 0, "failed": 0, "log": [], "error": "",
+                 "failed_stage": None, "finished": False}
+        _ai_fills.setdefault(platform, {})[fill_id] = state
+        _latest_fill_ids[platform] = fill_id
+
+        def _run():
+            def _log(msg):
+                state["log"].append(str(msg)[:200])
+                if len(state["log"]) > 200:
+                    state["log"] = state["log"][-100:]
+            try:
+                gap = (body.gap_min, body.gap_max) if (body.gap_min and body.gap_max) else None
+                runtime = get_runtime(platform, browser_type)
+                stats = dispatch(items, browser_type=browser_type, gap=gap, on_event=_log,
+                                 tracker=runtime.tracker, platform=platform)
+                state["ok"] = stats.get("ok", 0)
+                state["failed"] = stats.get("failed", 0)
+                from src.ai.pipeline import apply_outcomes
+                apply_outcomes(plan, stats)
+                save_plan(plan, path)
+            except Exception as exc:  # noqa: BLE001
+                state["error"] = str(exc)
+                state["failed_stage"] = "fill"
+                tracer.entry("app.py:api_ai_fill", "批量填充失败", {"error": str(exc)}, scope="error")
+            finally:
+                state["running"] = False
+                state["finished"] = True
+                # 清理完成后按持有者 ID 释放；旧批次迟到的清理删不掉新批次的登记。
+                _occupancy.release(platform, fill_id)
+
+        thread = threading.Thread(target=_run, name=f"ai_fill:{fill_id}", daemon=True)
+        thread.start()
+        started = True
+        return {"ok": True, "total": len(items), "task_id": fill_id}
+    finally:
+        if not started:
+            # 校验失败或线程启动失败：撤销预登记，不留下幽灵占用与幽灵状态。
+            _occupancy.release(platform, fill_id)
+            _ai_fills.get(platform, {}).pop(fill_id, None)
+            if _latest_fill_ids.get(platform) == fill_id:
+                _latest_fill_ids.pop(platform, None)
 
 
 @app.get("/api/ai/fill/status")
@@ -1772,6 +1869,19 @@ def _run_email_batch(state: dict, items: list, ai_cfg: dict, email_cfg: dict) ->
         state["finished"] = True
 
 
+def _run_email_batch_guarded(state: dict, items: list, ai_cfg: dict,
+                             email_cfg: dict, platform: str, task_id: str) -> None:
+    """批量发送收尾后按 task_id 释放平台占用。
+
+    ``_run_email_batch`` 自己的 finally 先把状态标成 finished，再在这里释放，
+    与「清理完成后再放行」的顺序一致。
+    """
+    try:
+        _run_email_batch(state, items, ai_cfg, email_cfg)
+    finally:
+        _occupancy.release(platform, task_id)
+
+
 @app.post("/api/email/send")
 def api_email_send(body: EmailSendBody):
     """批量发送：起后台线程逐封过闸门并发送，立即返回 task_id。"""
@@ -1805,6 +1915,11 @@ def api_email_send(body: EmailSendBody):
         return {"ok": False, "error": "没有可发送的岗位", "skipped": skipped}
 
     task_id = f"e{uuid.uuid4().hex[:8]}"
+    # 邮件批量发送同样占平台：同平台采集 / 填充 / 单次操作进行中时不接单，
+    # 不同平台互不阻塞。占用在批量线程收尾后按 task_id 释放。
+    conflict = _occupancy.acquire(platform, task_id, "email")
+    if conflict:
+        return {"ok": False, "error": _occupancy_error(conflict), "skipped": skipped}
     state = {
         "task_id": task_id,
         "running": True,
@@ -1829,13 +1944,18 @@ def api_email_send(body: EmailSendBody):
     email_cfg = load_email_config()
 
     thread = threading.Thread(
-        target=_run_email_batch,
-        args=(state, queued, ai_cfg, email_cfg),
+        target=_run_email_batch_guarded,
+        args=(state, queued, ai_cfg, email_cfg, platform, task_id),
         name=f"email_send:{task_id}",
         daemon=True,
     )
     state["thread"] = thread
-    thread.start()
+    try:
+        thread.start()
+    except Exception as exc:  # noqa: BLE001
+        _email_sends.pop(task_id, None)
+        _occupancy.release(platform, task_id)
+        return {"ok": False, "error": f"批量发送线程启动失败: {exc}", "skipped": skipped}
     return {"ok": True, "task_id": task_id, "queued": len(queued), "skipped": skipped}
 
 
