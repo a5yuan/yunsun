@@ -289,6 +289,8 @@ class _PickApi:
         self._window = None
         self._webview = None
         self._base_url = ""
+        self._on_quit = None
+        self._window_action = None
 
     # ── 文件选择 ───────────────────────────────────────────────
     def pick_folder(self):
@@ -377,6 +379,99 @@ class _PickApi:
             )
         except Exception:
             pass
+
+    def quit_app(self):
+        """网页退出进度走完后，才真正关闭窗口并收尾服务。"""
+        callback = self._on_quit
+        if callback is None:
+            return False
+        callback()
+        return True
+
+    def window_action(self, action):
+        """``window.expose`` 不可用时的兼容入口；语义与暴露函数一致。"""
+        callback = self._window_action
+        if callback is None:
+            return {"ok": False, "error": "WINDOW_ACTION_UNAVAILABLE"}
+        return callback(action)
+
+
+def _request_page_close(window) -> bool:
+    """请求网页弹关窗三选；桥不可用或调用失败时返回 False。
+
+    返回值只表示「请求已经交给网页」，不代表用户已经选完。调用方拿到
+    True 必须取消本次原生关闭，让网页在用户选择后再调 ``window_action``。
+    """
+    try:
+        available = window.evaluate_js(
+            "typeof window.__bossRequestClose === 'function'"
+        )
+    except Exception as exc:  # noqa: BLE001 - JS 不可用只能回退原生三选
+        print(f"[gui] 检测网页关窗桥失败: {exc}")
+        return False
+    if not available:
+        return False
+    try:
+        # 不等待 Promise：关窗对话框会在网页里自己异步打开。
+        window.evaluate_js("void window.__bossRequestClose(); true")
+    except Exception as exc:  # noqa: BLE001 - 页面脚本异常时回退原生三选
+        print(f"[gui] 调用网页关窗桥失败: {exc}")
+        return False
+    return True
+
+
+def _closing_decision(behavior: str, *, tray_available: bool, window) -> str:
+    """关窗偏好 → ``hide`` / ``quit`` / ``ask`` / ``defer``。
+
+    ``defer`` 表示已经交给网页三选，本次原生关闭必须取消；只有 ``ask``
+    且网页桥不可用才返回 ``ask``，由调用方弹原生 MessageBox。
+    """
+    from src.desktop_runtime import resolve_close_action
+
+    action = resolve_close_action(behavior, tray_available=tray_available)
+    if action != "ask":
+        return action
+    return "defer" if _request_page_close(window) else "ask"
+
+
+class _WindowActionBridge:
+    """网页可调用的原生窗口动作；只做 hide / quit，不在这里弹窗。"""
+
+    def __init__(self, window, on_quit):
+        self._window = window
+        self._on_quit = on_quit
+
+    def window_action(self, action: str) -> dict[str, object]:
+        name = str(action or "").strip().lower()
+        if name == "hide":
+            try:
+                self._window.hide()
+            except Exception as exc:  # noqa: BLE001 - 窗口可能正在销毁
+                print(f"[gui] 隐藏窗口失败: {exc}")
+                return {"ok": False, "error": "HIDE_FAILED"}
+            return {"ok": True, "action": "hide"}
+        if name == "quit":
+            try:
+                self._on_quit()
+            except Exception as exc:  # noqa: BLE001 - 退出失败要留下线索
+                print(f"[gui] 退出窗口失败: {exc}")
+                return {"ok": False, "error": "QUIT_FAILED"}
+            return {"ok": True, "action": "quit"}
+        return {
+            "ok": False,
+            "error": "INVALID_ACTION",
+            "detail": "action 只允许 hide / quit",
+        }
+
+
+def _expose_window_action(window, bridge: _WindowActionBridge) -> bool:
+    """优先用 pywebview 的 ``window.expose``；老版本回退到 ``js_api``。"""
+    try:
+        window.expose(bridge.window_action)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 老版本没有 expose 时继续用 js_api
+        print(f"[gui] window.expose 不可用，改挂 js_api.window_action: {exc}")
+        return False
 
 
 def _find_all_boss_procs() -> list[int]:
@@ -653,7 +748,7 @@ def _main_impl():
 
     from server.routes_runtime import set_desktop_runtime
     from src.config import load_close_behavior, save_close_behavior
-    from src.desktop_runtime import DesktopRuntime, resolve_close_action
+    from src.desktop_runtime import DesktopRuntime
 
     def _pending_count():
         try:
@@ -813,8 +908,13 @@ def _main_impl():
         tray = state["tray"]
         tray_ready = tray is not None and tray.started
         behavior = load_close_behavior()
-        action = resolve_close_action(behavior, tray_available=tray_ready)
+        action = _closing_decision(
+            behavior, tray_available=tray_ready, window=window
+        )
 
+        if action == "defer":
+            # 网页三选优先；JS 不可用时才退回原生 MessageBox，避免两套同时弹。
+            return False
         if action == "ask":
             running = 1 if runtime.state().get("phase") == "active" else 0
             choice = _ask_close_choice(running=running, pending=_pending_count())
@@ -862,6 +962,12 @@ def _main_impl():
     window.events.minimized += lambda: state.__setitem__("minimized", True)
     window.events.restored += lambda: state.__setitem__("minimized", False)
     window.events.closing += _on_closing
+    # 网页退出进度走完后调 quit_app；window_action 则给页面直接控制原生窗口。
+    pick_api._on_quit = _quit_app
+    action_bridge = _WindowActionBridge(window, _quit_app)
+    pick_api._window_action = action_bridge.window_action
+    if not _expose_window_action(window, action_bridge):
+        print("[gui] window_action 改由 js_api.window_action 提供")
     # icon= 让 pywebview 的 winforms 后端把 yunsun.ico 设成窗体图标（标题栏 + 任务栏）。
     # 源码模式跑的是 pythonw.exe，不给图标 Windows 就用 Python 的蟒蛇图标。
     try:

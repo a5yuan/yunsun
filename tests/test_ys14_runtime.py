@@ -309,6 +309,24 @@ class CloseBehaviorTest(unittest.TestCase):
         self.assertEqual(resolve_close_action("tray", tray_available=False), "quit")
         self.assertEqual(resolve_close_action("quit", tray_available=True), "quit")
 
+    def test_api_saves_close_behavior_and_rejects_unknown_values(self):
+        client = TestClient(server_app.app)
+
+        saved = client.post(
+            "/api/runtime/close-behavior", json={"behavior": " TRAY "}
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json(), {"ok": True, "behavior": "tray"})
+        self.assertEqual(config.load_close_behavior(), "tray")
+
+        rejected = client.post(
+            "/api/runtime/close-behavior", json={"behavior": "sometimes"}
+        )
+        self.assertEqual(rejected.status_code, 400, rejected.text)
+        self.assertFalse(rejected.json()["ok"])
+        self.assertEqual(rejected.json()["code"], "INVALID_BEHAVIOR")
+        self.assertEqual(config.load_close_behavior(), "tray")
+
 
 class FakeTrayTest(unittest.TestCase):
     def test_menu_and_tooltip_only_show_counts(self):
@@ -343,6 +361,145 @@ class FakeTrayTest(unittest.TestCase):
         )
         self.assertEqual(tray.status(), {"running": 0, "pending": 0, "paused": False})
         self.assertIn("运行 0", tray.tooltip())
+
+
+class FakeWindow:
+    """只实现关窗桥用到的两个方法，不创建真实窗口。"""
+
+    def __init__(self, bridge_available: bool = True, call_fails: bool = False):
+        self.bridge_available = bridge_available
+        self.call_fails = call_fails
+        self.evaluate_calls: list[str] = []
+        self.exposed: list = []
+        self.hide_calls = 0
+
+    def evaluate_js(self, script: str):
+        self.evaluate_calls.append(script)
+        if "typeof window.__bossRequestClose" in script:
+            return self.bridge_available
+        if self.call_fails:
+            raise RuntimeError("page bridge failed")
+        return True
+
+    def expose(self, func):
+        self.exposed.append(func)
+
+    def hide(self):
+        self.hide_calls += 1
+
+
+class CloseBridgeTest(unittest.TestCase):
+    def setUp(self):
+        from src import app_paths
+
+        # run_gui 是真实入口模块，import 会打开旧目录搬迁；测试里必须恢复关闭态。
+        self._migration_flag = app_paths.APP_DIR_MIGRATION_ENABLED
+        self.addCleanup(
+            setattr,
+            app_paths,
+            "APP_DIR_MIGRATION_ENABLED",
+            self._migration_flag,
+        )
+
+    def test_page_bridge_defers_native_close_when_available(self):
+        from run_gui import _request_page_close
+
+        window = FakeWindow()
+
+        handled = _request_page_close(window)
+
+        self.assertTrue(handled)
+        self.assertTrue(
+            any("__bossRequestClose" in script for script in window.evaluate_calls)
+        )
+        self.assertEqual(window.hide_calls, 0)
+
+    def test_page_bridge_falls_back_when_missing_or_broken(self):
+        from run_gui import _request_page_close
+
+        missing = FakeWindow(bridge_available=False)
+        self.assertFalse(_request_page_close(missing))
+        self.assertEqual(len(missing.evaluate_calls), 1)
+
+        broken = FakeWindow(call_fails=True)
+        self.assertFalse(_request_page_close(broken))
+
+    def test_closing_decision_uses_page_only_for_ask(self):
+        from run_gui import _closing_decision
+
+        page = FakeWindow()
+        self.assertEqual(
+            _closing_decision("ask", tray_available=True, window=page),
+            "defer",
+        )
+        self.assertTrue(page.evaluate_calls)
+
+        native = FakeWindow(bridge_available=False)
+        self.assertEqual(
+            _closing_decision("ask", tray_available=False, window=native),
+            "ask",
+        )
+
+        auto_hide = FakeWindow()
+        self.assertEqual(
+            _closing_decision("tray", tray_available=True, window=auto_hide),
+            "hide",
+        )
+        self.assertEqual(auto_hide.evaluate_calls, [])  # 已记住的偏好不再问页面
+
+        self.assertEqual(
+            _closing_decision("tray", tray_available=False, window=FakeWindow()),
+            "quit",
+        )
+        self.assertEqual(
+            _closing_decision("quit", tray_available=True, window=FakeWindow()),
+            "quit",
+        )
+
+    def test_window_action_hides_or_quits_without_opening_dialogs(self):
+        from run_gui import _WindowActionBridge
+
+        window = FakeWindow()
+        quit_calls = []
+        bridge = _WindowActionBridge(window, lambda: quit_calls.append(True))
+
+        self.assertEqual(
+            bridge.window_action(" HIDE "),
+            {"ok": True, "action": "hide"},
+        )
+        self.assertEqual(window.hide_calls, 1)
+
+        self.assertEqual(
+            bridge.window_action("quit"),
+            {"ok": True, "action": "quit"},
+        )
+        self.assertEqual(quit_calls, [True])
+        self.assertEqual(window.hide_calls, 1)  # quit 不重复隐藏
+
+        rejected = bridge.window_action("show")
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["error"], "INVALID_ACTION")
+        self.assertEqual(len(quit_calls), 1)
+
+    def test_window_action_is_exposed_and_pick_api_quit_uses_callback(self):
+        from run_gui import _expose_window_action, _PickApi, _WindowActionBridge
+
+        window = FakeWindow()
+        quit_calls = []
+        bridge = _WindowActionBridge(window, lambda: quit_calls.append(True))
+
+        self.assertTrue(_expose_window_action(window, bridge))
+        self.assertEqual(len(window.exposed), 1)
+        self.assertEqual(window.exposed[0]("hide")["action"], "hide")
+        self.assertEqual(window.hide_calls, 1)
+
+        api = _PickApi()
+        api._on_quit = lambda: quit_calls.append(True)
+        self.assertTrue(api.quit_app())
+        self.assertEqual(quit_calls, [True])
+        api._window_action = bridge.window_action
+        self.assertEqual(api.window_action("hide")["action"], "hide")
+        self.assertEqual(window.hide_calls, 2)
 
 
 if __name__ == "__main__":

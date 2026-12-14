@@ -115,3 +115,59 @@ All checks passed!
 - YS-14-B 的完整恢复矩阵（手动暂停、已接管、过期审批、未知外部结果重启复核）。
 - 真实托盘截图由 Echo / 人工补，不作为本切片门槛。
 - 设置页把关窗偏好改回 `ask` 的 UI（`save_close_behavior("ask")` 已可用）。
+
+## R2 关窗桥证据（2026-12-14，`legion/delta-r8`）
+
+隔离目录：`tempfile.mkdtemp(dir="D:/tmp", prefix="bh-delta-r8-evidence-")`；
+`BOSS_DATA_DIR` / `BOSS_APPDATA_DIR` 指向该目录，`src.config.CONFIG_PATH`
+在测试内临时改写。没有启动 pywebview、没有真实关窗或杀进程。
+
+### 偏好端点（真实 TestClient HTTP）
+
+```text
+CLOSE_BEHAVIOR 200 {"ok": true, "behavior": "tray"}
+CONFIG_AFTER ai: |   resume: C:/fake/resume.pdf | desktop: |   close_behavior: tray |
+CLOSE_BEHAVIOR_BAD 400 {"ok": false, "code": "INVALID_BEHAVIOR",
+                        "error": "behavior 只允许 ask / tray / quit"}
+```
+
+`desktop.close_behavior` 单独写回，原有 `ai.resume` 段保留；非法值不改文件。
+
+### FakeWindow 关窗桥
+
+`tests/test_ys14_runtime.py` 的 `CloseBridgeTest` 用记录型 FakeWindow：
+
+```text
+page bridge available  -> _request_page_close() = True
+                          evaluate_js 调用了 window.__bossRequestClose()
+                          window.hide() 次数 = 0（交给网页三选）
+
+page bridge missing    -> _request_page_close() = False（只做一次 typeof 检测）
+page bridge raises     -> _request_page_close() = False（回退原生三选）
+
+window_action("hide")  -> {"ok": true, "action": "hide"}，window.hide() 1 次
+window_action("quit")  -> {"ok": true, "action": "quit"}，退出回调 1 次
+window_action("show")  -> {"ok": false, "error": "INVALID_ACTION"}，无副作用
+window.expose          -> 暴露 1 个 window_action，可直接调用
+_PickApi.quit_app()    -> 触发退出回调 1 次
+```
+
+真实 `_on_closing` 的顺序是：`tray` / `quit` 偏好直接生效；`ask` 先试网页桥，
+成功即返回 `False`，失败才弹原生 MessageBox。因此不会出现两套三选同时弹。
+
+### 回归
+
+```bash
+python scripts/run_tests.py tests.test_ys14_runtime -v
+# Ran 22 tests ... OK
+
+python scripts/run_tests.py
+# Ran 1082 tests ... OK (skipped=15)
+
+python -m ruff check run_gui.py server/routes_runtime.py \
+  tests/test_ys14_runtime.py
+# All checks passed!
+```
+
+未做：真实 pywebview 窗口自动点击、托盘菜单截图；仍需
+`scripts/desktop_shot.py` 在独立数据目录下人工复拍。
