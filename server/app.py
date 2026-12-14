@@ -28,6 +28,7 @@ from src import app_paths
 from src._version import __version__
 from src.adapters.registry import create_adapter
 from src.ai.screen import channel_for_platform
+from src.approval_service import ApprovalError, ApprovalService
 from src.config import (
     DEFAULT_PLATFORM,
     get_config,
@@ -2560,6 +2561,79 @@ def api_resume_task(task_id: str, body: dict):
         return {"ok": True, "task": _task_service.resume(task_id, body.get("rev"))}
     except TaskError as exc:
         return _task_error_response(exc)
+
+
+# ── 审批与全局暂停（YS-12 A 切片）────────────────────────────────────────
+# 外部动作逐项确认：助手只能申请，approve/reject 与解除暂停只接受可信
+# 桌面用户入口（actor=manual）。路由必须先于静态目录挂载注册。
+_approval_service = ApprovalService()
+
+
+def _approval_error_response(exc: ApprovalError) -> JSONResponse:
+    payload: dict = {"ok": False, "error": exc.message, "code": exc.code}
+    payload.update(exc.extra)
+    return JSONResponse(status_code=exc.status_code, content=payload)
+
+
+@app.get("/api/approvals")
+def api_list_approvals(task_id: str | None = None):
+    """按任务（可选）列出审批记录，供待确认列表与审计核对。"""
+    try:
+        return {"ok": True, "approvals": _approval_service.list(task_id)}
+    except ApprovalError as exc:
+        return _approval_error_response(exc)
+
+
+@app.post("/api/approvals")
+def api_request_approval(body: dict):
+    """申请外部动作审批；返回 digest，内容变更后旧记录自动作废。"""
+    try:
+        actor = (body or {}).get("actor", "manual")
+        return {"ok": True, "approval": _approval_service.request(body, actor=actor)}
+    except ApprovalError as exc:
+        return _approval_error_response(exc)
+
+
+@app.post("/api/approvals/{approval_id}/decide")
+def api_decide_approval(approval_id: str, body: dict):
+    """人工批准或拒绝；助手自批返回 403，拒绝后不可消费。"""
+    try:
+        actor = (body or {}).get("actor", "manual")
+        return {
+            "ok": True,
+            "approval": _approval_service.decide(approval_id, body, actor=actor),
+        }
+    except ApprovalError as exc:
+        return _approval_error_response(exc)
+
+
+@app.get("/api/control")
+def api_get_control():
+    """全局暂停状态；控制行缺失时按暂停处理。"""
+    try:
+        return {"ok": True, "paused": _approval_service.paused()}
+    except ApprovalError as exc:
+        return _approval_error_response(exc)
+
+
+@app.post("/api/control/pause_all")
+def api_pause_all(body: dict | None = None):
+    """全部暂停：暂停后新外部动作一律等待，已发出内容无法撤回。"""
+    try:
+        actor = (body or {}).get("actor", "manual")
+        return {"ok": True, **_approval_service.pause_all(actor=actor)}
+    except ApprovalError as exc:
+        return _approval_error_response(exc)
+
+
+@app.post("/api/control/resume_all")
+def api_resume_all(body: dict | None = None):
+    """解除全部暂停；助手调用返回 403。"""
+    try:
+        actor = (body or {}).get("actor", "manual")
+        return {"ok": True, **_approval_service.resume_all(actor=actor)}
+    except ApprovalError as exc:
+        return _approval_error_response(exc)
 
 
 # 生产模式：托管前端构建产物（webui/dist 复制到 server/static）
