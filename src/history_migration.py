@@ -1,15 +1,18 @@
-"""YS-09-A：旧岗位与复核历史的只读检查与候选区导入。
+"""YS-09：旧岗位与复核历史的检查、候选导入与切换。
 
 边界：
 
 - ``inspect`` 只扫描 ``output/{platform}/jobs_*.json`` 和
   ``output/{platform}/tracking.json``，不建库、不写库、不删源文件。
-- ``stage`` 只写 ``jobs`` / ``job_occurrences`` / ``job_reviews`` 候选区，
-  不写 ``history_route``，不做切换、回退和跨进程单写锁（YS-09-B）。
+- ``stage`` 只写 ``jobs`` / ``job_occurrences`` / ``job_reviews`` 候选区；
+  ``activate`` / ``rollback`` 才写 ``history_route``。切换后旧写入方由
+  ``review_service.set_tracking`` 拒绝，不做双写。
+- 所有会改库的操作都持有 ``workspace.lock`` 跨进程锁，并在事务内复查路由。
 - BOSS 的稳定标识是 ``encrypt_job_id``；只有易变的 ``security_id`` 时
   列入 ``unrecognized`` 待核实，不猜、不导入。
 
-表结构由 ``src/storage/migrations/0003_history.sql`` 提供，必须经
+表结构由 ``src/storage/migrations/0003_history.sql`` /
+``0005_history_route_platform.sql`` 提供，必须经
 :meth:`WorkspaceStore.prepare` 应用，不绕开 YS-08 的锁、备份与版本校验。
 """
 from __future__ import annotations
@@ -18,16 +21,23 @@ import hashlib
 import json
 import os
 import sqlite3
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from src import app_paths
+from src.config import DEFAULT_PLATFORM
 from src.storage.workspace_store import (
     BUSY_TIMEOUT_MS,
     DB_FILENAME,
+    LOCK_FILENAME,
+    LOCK_TIMEOUT_SECONDS,
+    StoreError,
     WorkspaceStore,
+    _ProcessLock,
 )
 from src.tracking import VALID_STATUS
 
@@ -72,6 +82,26 @@ REVIEW_FIELD_WHITELIST = (
 _DRAFTED_STATUSES = {"shortlisted"}
 _SUBMITTED_STATUSES = {"applied"}
 _READ_ERROR = object()
+
+# msvcrt 文件锁在同一进程内的表现依赖平台；线程锁先保证本进程的
+# stage / activate / rollback / discard 串行，文件锁再挡住其他进程。
+_WRITE_LOCK = threading.Lock()
+
+
+def _normalise_platform(platform: str | None) -> str:
+    name = str(platform or "").strip() or DEFAULT_PLATFORM
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise HistoryError("INVALID_PLATFORM", f"非法平台: {name!r}")
+    return name
+
+
+def _legacy_route(platform: str) -> dict[str, Any]:
+    return {
+        "platform": platform,
+        "writer": "legacy",
+        "batch_id": None,
+        "activated_at": None,
+    }
 
 
 class HistoryError(Exception):
@@ -181,31 +211,19 @@ class HistoryMigration:
             "can_switch": can_switch,
         }
 
-    def stage(self, batch_id: str) -> dict[str, Any]:
-        """把 ``batch_id`` 对应的快照幂等写入候选区。
+    @contextmanager
+    def _write_guard(self):
+        """同一数据目录的写操作串行；线程锁 + 跨进程文件锁。"""
+        root = self._root()
+        root.mkdir(parents=True, exist_ok=True)
+        with _WRITE_LOCK:
+            try:
+                with _ProcessLock(root / LOCK_FILENAME, LOCK_TIMEOUT_SECONDS):
+                    yield
+            except StoreError as exc:
+                raise HistoryError("LOCK_TIMEOUT", str(exc), status_code=503) from exc
 
-        只处理该快照：源文件在 inspect 之后发生变化时返回 ``SOURCE_CHANGED``，
-        不把两个版本的记录拼在一起。重复 stage 同一批会整体替换候选区，
-        岗位数、出现次数和复核状态完全一致。
-        """
-        scan = self._scan()
-        if scan.errors:
-            raise HistoryError(
-                "SOURCE_UNREADABLE",
-                "；".join(scan.errors),
-                status_code=409,
-            )
-        if not any(item.get("kind") == "jobs" for item in scan.files):
-            raise HistoryError("NO_SOURCE", "没有找到可导入的 jobs_*.json")
-        if not batch_id:
-            raise HistoryError("INVALID_BATCH", "缺少 batch_id")
-        if batch_id != scan.batch_id:
-            raise HistoryError(
-                "SOURCE_CHANGED",
-                "源文件在检查后发生变化，请重新检查历史",
-                status_code=409,
-            )
-
+    def _require_workspace(self) -> None:
         prepared = WorkspaceStore().prepare()
         if prepared.get("state") not in ("ready", "restored"):
             raise HistoryError(
@@ -214,96 +232,151 @@ class HistoryMigration:
                 status_code=503,
             )
 
+    def _open_write_connection(self) -> sqlite3.Connection:
         db_path = self._root() / DB_FILENAME
-        now = int(time.time())
-        connection = None
+        connection = sqlite3.connect(
+            str(db_path),
+            timeout=BUSY_TIMEOUT_MS / 1000,
+            isolation_level=None,
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        connection.execute("PRAGMA foreign_keys = ON")
+        enabled = connection.execute("PRAGMA foreign_keys").fetchone()
+        if not enabled or enabled[0] != 1:
+            connection.close()
+            raise HistoryError("FOREIGN_KEYS_OFF", "无法开启外键", status_code=500)
+        connection.execute("PRAGMA synchronous = FULL")
+        return connection
+
+    @staticmethod
+    def _rollback_transaction(connection: sqlite3.Connection | None) -> None:
+        if connection is None or not connection.in_transaction:
+            return
         try:
-            connection = sqlite3.connect(
-                str(db_path),
-                timeout=BUSY_TIMEOUT_MS / 1000,
-                isolation_level=None,
-            )
-            connection.row_factory = sqlite3.Row
-            connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-            connection.execute("PRAGMA foreign_keys = ON")
-            enabled = connection.execute("PRAGMA foreign_keys").fetchone()
-            if not enabled or enabled[0] != 1:
-                raise HistoryError("FOREIGN_KEYS_OFF", "无法开启外键", status_code=500)
-            connection.execute("PRAGMA synchronous = FULL")
-            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+
+    def stage(self, batch_id: str) -> dict[str, Any]:
+        """把 ``batch_id`` 对应的快照幂等写入候选区。
+
+        只处理该快照：源文件在 inspect 之后发生变化时返回 ``SOURCE_CHANGED``，
+        不把两个版本的记录拼在一起。重复 stage 同一批会整体替换候选区，
+        岗位数、出现次数和复核状态完全一致。
+        """
+        batch = str(batch_id or "").strip()
+        if not batch:
+            raise HistoryError("INVALID_BATCH", "缺少 batch_id")
+
+        self._require_workspace()
+        with self._write_guard():
+            scan = self._scan()
+            if scan.errors:
+                raise HistoryError(
+                    "SOURCE_UNREADABLE",
+                    "；".join(scan.errors),
+                    status_code=409,
+                )
+            if not any(item.get("kind") == "jobs" for item in scan.files):
+                raise HistoryError("NO_SOURCE", "没有找到可导入的 jobs_*.json")
+            if batch != scan.batch_id:
+                raise HistoryError(
+                    "SOURCE_CHANGED",
+                    "源文件在检查后发生变化，请重新检查历史",
+                    status_code=409,
+                )
+
+            now = int(time.time())
+            connection = None
             try:
-                route = connection.execute(
-                    "SELECT writer FROM history_route WHERE singleton = 1"
-                ).fetchone()
-                if route is not None and route["writer"] == "sqlite":
-                    raise HistoryError(
-                        "ALREADY_ACTIVE",
-                        "工作台已切换到 SQLite，不能再覆盖候选区",
-                        status_code=409,
-                    )
-
-                connection.execute("DELETE FROM job_reviews")
-                connection.execute("DELETE FROM job_occurrences")
-                connection.execute("DELETE FROM jobs")
-
-                for job in sorted(
-                    scan.jobs.values(),
-                    key=lambda item: (item.platform, item.source_id),
-                ):
-                    connection.execute(
-                        "INSERT INTO jobs(id, platform, source_id, title, updated_at) "
-                        "VALUES(?, ?, ?, ?, ?)",
-                        (job.job_id, job.platform, job.source_id, job.title, now),
-                    )
-                    fields_json = _dump(job.fields)
-                    for file_key, row_no in sorted(job.occurrences):
-                        connection.execute(
-                            "INSERT INTO job_occurrences("
-                            "file_key, row_no, job_id, fields_json"
-                            ") VALUES(?, ?, ?, ?)",
-                            (file_key, row_no, job.job_id, fields_json),
+                connection = self._open_write_connection()
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    active = connection.execute(
+                        "SELECT 1 FROM history_route WHERE writer = 'sqlite' "
+                        "LIMIT 1"
+                    ).fetchone()
+                    if active is not None:
+                        raise HistoryError(
+                            "ALREADY_ACTIVE",
+                            "工作台已切换到 SQLite，不能再覆盖候选区",
+                            status_code=409,
                         )
-                    connection.execute(
-                        "INSERT INTO job_reviews("
-                        "job_id, drafted, submitted, review_json, updated_at"
-                        ") VALUES(?, ?, ?, ?, ?)",
-                        (
-                            job.job_id,
-                            job.drafted,
-                            job.submitted,
-                            _dump(job.review),
-                            now,
-                        ),
-                    )
+                    if connection.execute(
+                        "SELECT 1 FROM history_route LIMIT 1"
+                    ).fetchone() is not None:
+                        raise HistoryError(
+                            "ROLLBACK_PROTECTED",
+                            "回退后保留的 SQLite 记录受保护，不能再覆盖候选区",
+                            status_code=409,
+                        )
 
-                foreign_keys = connection.execute(
-                    "PRAGMA foreign_key_check"
-                ).fetchall()
-                if foreign_keys:
-                    raise HistoryError(
-                        "FOREIGN_KEY_CHECK_FAILED",
-                        f"候选区外键检查失败: {foreign_keys[:5]}",
-                        status_code=500,
-                    )
-                connection.execute("COMMIT")
-            except BaseException:
-                if connection.in_transaction:
-                    try:
-                        connection.execute("ROLLBACK")
-                    except sqlite3.Error:
-                        pass
+                    connection.execute("DELETE FROM job_reviews")
+                    connection.execute("DELETE FROM job_occurrences")
+                    connection.execute("DELETE FROM jobs")
+
+                    for job in sorted(
+                        scan.jobs.values(),
+                        key=lambda item: (item.platform, item.source_id),
+                    ):
+                        connection.execute(
+                            "INSERT INTO jobs("
+                            "id, platform, source_id, title, updated_at"
+                            ") VALUES(?, ?, ?, ?, ?)",
+                            (job.job_id, job.platform, job.source_id, job.title, now),
+                        )
+                        fields_json = _dump(job.fields)
+                        for file_key, row_no in sorted(job.occurrences):
+                            connection.execute(
+                                "INSERT INTO job_occurrences("
+                                "file_key, row_no, job_id, fields_json, batch_id"
+                                ") VALUES(?, ?, ?, ?, ?)",
+                                (
+                                    file_key,
+                                    row_no,
+                                    job.job_id,
+                                    fields_json,
+                                    scan.batch_id,
+                                ),
+                            )
+                        connection.execute(
+                            "INSERT INTO job_reviews("
+                            "job_id, drafted, submitted, review_json, updated_at"
+                            ") VALUES(?, ?, ?, ?, ?)",
+                            (
+                                job.job_id,
+                                job.drafted,
+                                job.submitted,
+                                _dump(job.review),
+                                now,
+                            ),
+                        )
+
+                    foreign_keys = connection.execute(
+                        "PRAGMA foreign_key_check"
+                    ).fetchall()
+                    if foreign_keys:
+                        raise HistoryError(
+                            "FOREIGN_KEY_CHECK_FAILED",
+                            f"候选区外键检查失败: {foreign_keys[:5]}",
+                            status_code=500,
+                        )
+                    connection.execute("COMMIT")
+                except BaseException:
+                    self._rollback_transaction(connection)
+                    raise
+            except HistoryError:
                 raise
-        except HistoryError:
-            raise
-        except sqlite3.Error as exc:
-            raise HistoryError(
-                "DB_ERROR",
-                f"写入候选区失败: {exc}",
-                status_code=500,
-            ) from exc
-        finally:
-            if connection is not None:
-                connection.close()
+            except sqlite3.Error as exc:
+                raise HistoryError(
+                    "DB_ERROR",
+                    f"写入候选区失败: {exc}",
+                    status_code=500,
+                ) from exc
+            finally:
+                if connection is not None:
+                    connection.close()
 
         return {
             "batch_id": scan.batch_id,
@@ -312,6 +385,341 @@ class HistoryMigration:
             "occurrences": sum(len(job.occurrences) for job in scan.jobs.values()),
             "unrecognized": len(scan.unrecognized),
             "platforms": scan.platforms,
+        }
+
+    def route_for(self, platform: str | None = None) -> dict[str, Any]:
+        """返回单平台路由；文件或表不存在时按旧存储处理。"""
+        name = _normalise_platform(platform)
+        path = self._root() / DB_FILENAME
+        try:
+            if not path.is_file() or path.stat().st_size == 0:
+                return _legacy_route(name)
+        except OSError as exc:
+            raise HistoryError(
+                "ROUTE_UNREADABLE",
+                f"无法检查工作台库: {exc}",
+                status_code=500,
+            ) from exc
+
+        connection = None
+        try:
+            connection = sqlite3.connect(
+                path.resolve().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=BUSY_TIMEOUT_MS / 1000,
+            )
+            connection.row_factory = sqlite3.Row
+            table = connection.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'history_route'"
+            ).fetchone()
+            if table is None:
+                return _legacy_route(name)
+            columns = {
+                str(row[1])
+                for row in connection.execute(
+                    "PRAGMA table_info(history_route)"
+                ).fetchall()
+            }
+            if "platform" not in columns:
+                # 0005 之前只有一行全局路由，且 A 切片从未写入。
+                return _legacy_route(name)
+            row = connection.execute(
+                "SELECT platform, writer, batch_id, activated_at "
+                "FROM history_route WHERE platform = ?",
+                (name,),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise HistoryError(
+                "ROUTE_UNREADABLE",
+                f"读取历史路由失败: {exc}",
+                status_code=500,
+            ) from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+        if row is None:
+            return _legacy_route(name)
+        writer = str(row["writer"] or "")
+        if writer not in ("legacy", "sqlite"):
+            raise HistoryError(
+                "ROUTE_UNREADABLE",
+                f"未知写入方: {writer!r}",
+                status_code=500,
+            )
+        return {
+            "platform": name,
+            "writer": writer,
+            "batch_id": str(row["batch_id"] or ""),
+            "activated_at": int(row["activated_at"]),
+        }
+
+    @contextmanager
+    def legacy_write_guard(self, platform: str | None = None):
+        """旧写入方的闸门：持跨进程锁读路由，调用方在锁内完成写盘。
+
+        工作台库尚不存在时直接放行，不创建锁文件；库存在但路由不可读时
+        抛 ``ROUTE_UNREADABLE``，宁可停写也不猜。
+        """
+        name = _normalise_platform(platform)
+        path = self._root() / DB_FILENAME
+        try:
+            exists = path.is_file() and path.stat().st_size > 0
+        except OSError as exc:
+            raise HistoryError(
+                "ROUTE_UNREADABLE",
+                f"无法检查工作台库: {exc}",
+                status_code=500,
+            ) from exc
+        if not exists:
+            yield _legacy_route(name)
+            return
+        with self._write_guard():
+            yield self.route_for(name)
+
+    def activate(self, batch_id: str) -> dict[str, Any]:
+        """核对当前源快照后，把涉及的平台切换到 SQLite 写入方。"""
+        batch = str(batch_id or "").strip()
+        if not batch:
+            raise HistoryError("INVALID_BATCH", "缺少 batch_id")
+
+        self._require_workspace()
+        with self._write_guard():
+            report = self.inspect()
+            if report["batch_id"] != batch:
+                raise HistoryError(
+                    "SOURCE_CHANGED",
+                    "源文件在 stage 后发生变化，请重新检查历史",
+                    status_code=409,
+                )
+            if not report["can_switch"]:
+                raise HistoryError(
+                    "DIFF_BLOCKED",
+                    "候选区与源文件仍不一致，不能切换",
+                    status_code=409,
+                )
+            platforms = sorted(
+                {
+                    str(item["platform"])
+                    for item in report["platforms"]
+                    if int(item.get("jobs") or 0) > 0
+                }
+            )
+            if not platforms:
+                raise HistoryError("NO_PLATFORM", "没有可切换的平台")
+
+            now = int(time.time())
+            connection = None
+            try:
+                connection = self._open_write_connection()
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    existing = {
+                        str(row["platform"]): row
+                        for row in connection.execute(
+                            "SELECT platform, writer, batch_id "
+                            "FROM history_route"
+                        ).fetchall()
+                    }
+                    pending: list[str] = []
+                    for platform in platforms:
+                        route = existing.get(platform)
+                        if route is None or route["writer"] == "legacy":
+                            pending.append(platform)
+                            continue
+                        if route["writer"] != "sqlite":
+                            raise HistoryError(
+                                "ROUTE_UNREADABLE",
+                                f"{platform} 的写入方未知: {route['writer']!r}",
+                                status_code=500,
+                            )
+                        if str(route["batch_id"] or "") != batch:
+                            raise HistoryError(
+                                "ALREADY_ACTIVE",
+                                f"{platform} 已切换到另一批历史",
+                                status_code=409,
+                            )
+                    if not pending:
+                        raise HistoryError(
+                            "ALREADY_ACTIVE",
+                            "这批历史已经切换过",
+                            status_code=409,
+                        )
+
+                    for platform in pending:
+                        connection.execute(
+                            "INSERT INTO history_route("
+                            "platform, writer, batch_id, activated_at"
+                            ") VALUES(?, 'sqlite', ?, ?) "
+                            "ON CONFLICT(platform) DO UPDATE SET "
+                            "writer = 'sqlite', "
+                            "batch_id = excluded.batch_id, "
+                            "activated_at = excluded.activated_at",
+                            (platform, batch, now),
+                        )
+                    foreign_keys = connection.execute(
+                        "PRAGMA foreign_key_check"
+                    ).fetchall()
+                    if foreign_keys:
+                        raise HistoryError(
+                            "FOREIGN_KEY_CHECK_FAILED",
+                            f"路由写入后外键检查失败: {foreign_keys[:5]}",
+                            status_code=500,
+                        )
+                    connection.execute("COMMIT")
+                except BaseException:
+                    self._rollback_transaction(connection)
+                    raise
+            except HistoryError:
+                raise
+            except sqlite3.Error as exc:
+                raise HistoryError(
+                    "DB_ERROR",
+                    f"写入历史路由失败: {exc}",
+                    status_code=500,
+                ) from exc
+            finally:
+                if connection is not None:
+                    connection.close()
+
+        return {
+            "writer": "sqlite",
+            "batch_id": batch,
+            "activated_at": now,
+            "platforms": platforms,
+        }
+
+    def rollback(self, platform: str | None = None) -> dict[str, Any]:
+        """把单个平台退回旧写入方；SQLite 里的记录原样保留。"""
+        name = _normalise_platform(platform)
+        self._require_workspace()
+        with self._write_guard():
+            connection = None
+            try:
+                connection = self._open_write_connection()
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    row = connection.execute(
+                        "SELECT platform, writer, batch_id, activated_at "
+                        "FROM history_route WHERE platform = ?",
+                        (name,),
+                    ).fetchone()
+                    if row is None:
+                        route = _legacy_route(name)
+                    else:
+                        writer = str(row["writer"] or "")
+                        if writer not in ("legacy", "sqlite"):
+                            raise HistoryError(
+                                "ROUTE_UNREADABLE",
+                                f"未知写入方: {writer!r}",
+                                status_code=500,
+                            )
+                        if writer == "sqlite":
+                            connection.execute(
+                                "UPDATE history_route SET writer = 'legacy' "
+                                "WHERE platform = ?",
+                                (name,),
+                            )
+                        route = {
+                            "platform": name,
+                            "writer": "legacy",
+                            "batch_id": str(row["batch_id"] or ""),
+                            "activated_at": int(row["activated_at"]),
+                        }
+                    connection.execute("COMMIT")
+                except BaseException:
+                    self._rollback_transaction(connection)
+                    raise
+            except HistoryError:
+                raise
+            except sqlite3.Error as exc:
+                raise HistoryError(
+                    "DB_ERROR",
+                    f"回退历史路由失败: {exc}",
+                    status_code=500,
+                ) from exc
+            finally:
+                if connection is not None:
+                    connection.close()
+        return route
+
+    def discard(self, batch_id: str) -> dict[str, Any]:
+        """只撤销该批候选数据；源文件、已切换/回退的数据都不动。"""
+        batch = str(batch_id or "").strip()
+        if not batch:
+            raise HistoryError("INVALID_BATCH", "缺少 batch_id")
+
+        self._require_workspace()
+        with self._write_guard():
+            connection = None
+            deleted_occurrences = 0
+            deleted_jobs = 0
+            try:
+                connection = self._open_write_connection()
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    activated = connection.execute(
+                        "SELECT 1 FROM history_route LIMIT 1"
+                    ).fetchone()
+                    if activated is not None:
+                        raise HistoryError(
+                            "ALREADY_ACTIVE",
+                            "已切换或回退过的历史不能取消导入",
+                            status_code=409,
+                        )
+                    deleted_occurrences = connection.execute(
+                        "DELETE FROM job_occurrences WHERE batch_id = ?",
+                        (batch,),
+                    ).rowcount
+                    if deleted_occurrences == 0:
+                        # 兼容 0005 之前 stage 出来的旧候选：没有批次列，
+                        # 只能在批次仍等于当前源快照时按文件位置删。
+                        scan = self._scan()
+                        if scan.batch_id == batch and not scan.errors:
+                            files = sorted(
+                                {
+                                    str(item["file"])
+                                    for item in scan.files
+                                    if item.get("file")
+                                }
+                            )
+                            if files:
+                                placeholders = ",".join("?" for _ in files)
+                                deleted_occurrences = connection.execute(
+                                    "DELETE FROM job_occurrences "
+                                    "WHERE batch_id = '' AND file_key IN ("
+                                    + placeholders
+                                    + ")",
+                                    files,
+                                ).rowcount
+                    connection.execute(
+                        "DELETE FROM job_reviews WHERE job_id NOT IN "
+                        "(SELECT DISTINCT job_id FROM job_occurrences)"
+                    )
+                    deleted_jobs = connection.execute(
+                        "DELETE FROM jobs WHERE id NOT IN "
+                        "(SELECT DISTINCT job_id FROM job_occurrences)"
+                    ).rowcount
+                    connection.execute("COMMIT")
+                except BaseException:
+                    self._rollback_transaction(connection)
+                    raise
+            except HistoryError:
+                raise
+            except sqlite3.Error as exc:
+                raise HistoryError(
+                    "DB_ERROR",
+                    f"撤销候选数据失败: {exc}",
+                    status_code=500,
+                ) from exc
+            finally:
+                if connection is not None:
+                    connection.close()
+        return {
+            "batch_id": batch,
+            "discarded": deleted_jobs,
+            "occurrences": deleted_occurrences,
         }
 
     # ── 扫描 ──────────────────────────────────────────────────────────

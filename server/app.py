@@ -477,6 +477,54 @@ def api_history_stage(body: dict):
     return {"ok": True, "staged": result["staged"], "jobs": result["jobs"]}
 
 
+@app.post("/api/history/activate")
+def api_history_activate(body: dict):
+    """核对批次仍有效后，把批次涉及的平台切换到 SQLite。"""
+    try:
+        route = _history_migration.activate(str(body.get("batch_id") or ""))
+    except HistoryError as exc:
+        return _history_error_response(exc)
+    return {"ok": True, "route": route}
+
+
+@app.post("/api/history/rollback")
+def api_history_rollback(body: dict):
+    """把单个平台退回旧写入方；SQLite 记录保留。"""
+    platform = _require_platform(
+        str(body.get("platform") or "").strip() or DEFAULT_PLATFORM
+    )
+    try:
+        route = _history_migration.rollback(platform)
+    except HistoryError as exc:
+        return _history_error_response(exc)
+    return {"ok": True, "route": route}
+
+
+@app.get("/api/history/route")
+def api_history_route(platform: str = ""):
+    """查询平台当前写入方；没有路由时按 legacy 返回。"""
+    name = _require_platform(platform.strip() or DEFAULT_PLATFORM)
+    try:
+        route = _history_migration.route_for(name)
+    except HistoryError as exc:
+        return _history_error_response(exc)
+    return {"ok": True, "route": route}
+
+
+@app.post("/api/history/discard")
+def api_history_discard(body: dict):
+    """取消导入：只删该批候选数据，不删源文件。"""
+    try:
+        result = _history_migration.discard(str(body.get("batch_id") or ""))
+    except HistoryError as exc:
+        return _history_error_response(exc)
+    return {
+        "ok": True,
+        "discarded": result["discarded"],
+        "occurrences": result["occurrences"],
+    }
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()

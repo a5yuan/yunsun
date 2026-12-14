@@ -18,6 +18,7 @@ import json
 import os
 
 from src.config import get_config
+from src.history_migration import HistoryError, HistoryMigration
 from src.runtime import get_runtime
 from src.tracking import TrackingError, track_key
 
@@ -77,12 +78,25 @@ def set_tracking(platform: str | None, security_id: str, encrypt_job_id: str,
 
     主键沿用 ``track_key``（优先 ``encrypt_job_id``，缺失才用 ``security_id``）。
     缺 ID、非法状态、写盘失败都不抛给调用方，保持旧接口的 ``ok:false`` 形状。
+
+    工作台切到 SQLite 后，旧 ``tracking.json`` 不再是权威写入方：这里在
+    跨进程锁内复查路由并返回 ``WRITER_LEGACY_DISABLED``，避免双写。
     """
     key = track_key(security_id, encrypt_job_id)
     if not key:
         return {"ok": False, "error": "缺少岗位 ID"}
     try:
-        record = get_runtime(platform or None).tracker.set(key, status, note)
-        return {"ok": True, "record": record}
+        migration = HistoryMigration()
+        with migration.legacy_write_guard(platform) as route:
+            if route["writer"] == "sqlite":
+                return {
+                    "ok": False,
+                    "error": "WRITER_LEGACY_DISABLED",
+                    "code": "WRITER_LEGACY_DISABLED",
+                }
+            record = get_runtime(platform or None).tracker.set(key, status, note)
+            return {"ok": True, "record": record}
+    except HistoryError as exc:
+        return {"ok": False, "error": exc.code, "code": exc.code}
     except (ValueError, TrackingError) as exc:
         return {"ok": False, "error": str(exc)}

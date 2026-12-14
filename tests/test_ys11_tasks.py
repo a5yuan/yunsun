@@ -387,7 +387,11 @@ class MigrationUpgradeTest(unittest.TestCase):
             # 换成发行包完整清单再 prepare 一次，走的才是升级分支。
             second = WorkspaceStore().prepare()
             self.assertEqual(second["state"], "ready", second)
-            self.assertEqual(second["applied"], [3, 4], second)
+            self.assertEqual(
+                second["applied"],
+                [m.version for m in load_migrations() if m.version > 2],
+                second,
+            )
 
             with closing(sqlite3.connect(str(data / "workspace.sqlite3"))) as connection:
                 tables = {
@@ -402,4 +406,4 @@ class MigrationUpgradeTest(unittest.TestCase):
                 ]
         self.assertIn("tasks", tables)
         self.assertIn("task_steps", tables)
-        self.assertEqual(versions, [1, 2, 3, 4])
+        self.assertEqual(versions, [m.version for m in load_migrations()])
