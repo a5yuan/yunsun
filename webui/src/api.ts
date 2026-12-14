@@ -1283,3 +1283,79 @@ export const discoveryApi = {
       { method: "POST", body: JSON.stringify(platform ? { platform } : {}) }
     ),
 };
+
+// ---- 岗位库检索（YS-24 / YS-26）：只读本地库，不连浏览器、不改复核状态 ----
+
+/** 列表一行：`updated_at` 是岗位更新时间（Unix 秒），**不是**投递时间。 */
+export interface LibraryJob {
+  job_id: string;
+  platform: string;
+  source_id?: string | null;
+  title: string;
+  company: string;
+  updated_at: number;
+  submitted: boolean;
+  drafted: boolean;
+  claim_state?: string | null;
+  /** submitted / drafted / unknown / pending / new */
+  status: string;
+}
+
+export interface LibraryJobsResponse {
+  ok: boolean;
+  items: LibraryJob[];
+  total: number;
+  /** 空 = 没有下一页；过滤条件变了必须从空游标重新开始 */
+  next_cursor: string | null;
+}
+
+export interface LibraryJobsQuery {
+  q?: string;
+  /** 只传后端支持的 submitted / drafted / unknown，空串 = 全部 */
+  status?: string;
+  platform?: string;
+  limit?: number;
+  cursor?: string | null;
+}
+
+/**
+ * 详情（契约见 work/legion/charlie-ys26b.md）：
+ * `can_open_original` 由服务端按平台白名单校验后才为 true，前端只认这个布尔值，
+ * 不自己用 encrypt_job_id 拼链接。缺链接时 `original_url` 不返回。
+ */
+export interface LibraryJobDetail {
+  job_id: string;
+  platform: string;
+  snapshot_at?: string | null;
+  submitted?: boolean;
+  can_open_original?: boolean;
+  original_url?: string;
+  [k: string]: any;
+}
+
+export interface LibraryDetailResponse {
+  ok: boolean;
+  detail: LibraryJobDetail;
+}
+
+export const libraryApi = {
+  /** 历史岗位检索：同一只读快照算 total 与分页，`updated_at DESC, id DESC`。 */
+  jobs: (params: LibraryJobsQuery = {}) => {
+    const sp = new URLSearchParams();
+    if (params.q && params.q.trim()) sp.set("q", params.q.trim());
+    if (params.status) sp.set("status", params.status);
+    if (params.platform) sp.set("platform", params.platform);
+    if (typeof params.limit === "number") sp.set("limit", String(params.limit));
+    if (params.cursor) sp.set("cursor", params.cursor);
+    const qs = sp.toString();
+    return jsonFetchWithReason<LibraryJobsResponse>(
+      `/api/library/jobs${qs ? `?${qs}` : ""}`
+    );
+  },
+
+  /** 岗位详情：只读本地快照；点行才调，切换行按 job_id 丢弃迟到回包。 */
+  detail: (jobId: string) =>
+    jsonFetchWithReason<LibraryDetailResponse>(
+      `/api/library/jobs/${encodeURIComponent(jobId)}/detail`
+    ),
+};

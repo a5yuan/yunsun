@@ -67,7 +67,7 @@ import { useEngine } from '@/stores/engine';
 import JobsPage from '@/pages/JobsPage.vue';
 import '@/ui/tokens/glass.css';
 import '@/style.css';
-export { api, discoveryApi } from '@/api';
+export { api, discoveryApi, libraryApi } from '@/api';
 const pinia = createPinia();
 const app = createApp({ name: 'Host', render: () => h(JobsPage) }).use(pinia);
 export const engine = useEngine();
@@ -118,7 +118,7 @@ def page_at(bundle_, platforms=None, viewport=(1180, 760)):
         page.add_script_tag(content=payload['code'])
         page.evaluate(
             """({platforms, jobs, file}) => {
-              const { api, discoveryApi, engine } = ys23;
+              const { api, discoveryApi, libraryApi, engine } = ys23;
               // 网络层计数：任何 fetch 都记下（外面还有 api.* 调用计数，两层相护）
               window.__requests = [];
               const origFetch = window.fetch.bind(window);
@@ -150,6 +150,9 @@ def page_at(bundle_, platforms=None, viewport=(1180, 760)):
                 return { ok: true, sources: [{ platform: 'xhs', status: 'ok', items: [] }] };
               };
               discoveryApi.cancel = async (id) => { window.__calls.push('cancel:' + id); return { ok: true }; };
+              // 查已有岗位已接 YS-24 列表接口：这里给个空库桩，避免 entry 切换打真网络
+              libraryApi.jobs = async () => ({ ok: true, items: [], total: 0, next_cursor: null });
+              libraryApi.detail = async () => ({ ok: true, detail: { job_id: '' } });
 
               ys23.mount();
             }""",
@@ -184,12 +187,10 @@ class TestYS23DiscoveryUI(unittest.TestCase):
 
             page.locator('[data-testid=entry-existing]').click()
             page.wait_for_timeout(60)
-            self.assertEqual(page.locator('[data-testid=existing-placeholder]').count(), 1)
+            # R3 已把占位换成「查已有岗位」库检索面板（YS-24 列表接口）
+            self.assertEqual(page.locator('[data-testid=existing-placeholder]').count(), 0)
+            self.assertEqual(page.locator('[data-testid=library-panel]').count(), 1)
             self.assertEqual(page.locator('[data-testid=discovery-panel]').count(), 0)
-            # 占位要说清「没接线」，不能假装能查（也不拿全库冒充）
-            text = page.inner_text('[data-testid=existing-placeholder]')
-            self.assertIn('还没接线', text)
-            self.assertIn('YS-24', text)
             # 结果表还在：切入口不把结果区一起带走
             self.assertEqual(page.locator('tbody tr').count(), 1)
 
