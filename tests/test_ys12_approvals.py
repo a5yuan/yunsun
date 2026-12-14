@@ -632,7 +632,9 @@ class MigrationTest(unittest.TestCase):
                     )
                 ]
         self.assertEqual(control, [("global", 0)])
-        self.assertEqual(versions, [1, 2, 3, 4, 5])
+        self.assertEqual(
+            versions, [migration.version for migration in load_migrations()]
+        )
 
 
 if __name__ == "__main__":
