@@ -94,6 +94,12 @@ def prepare_root(root: Path) -> dict[str, Path]:
         '  api_key: "sk-demo-not-a-real-key"\n'
         '  model: "demo-model"\n'
         '  resume_path: "C:/Users/demo/resume.md"\n'
+        # 假简历库：让目标卡能显示「简历 resume.md」。路径不存在也没关系，
+        # 行上会标 exists:false，我们只看卡片有没有把简历随目标记下来。
+        '  resumes:\n'
+        '    - path: "C:/Users/demo/resume.md"\n'
+        '      label: "示例简历A"\n'
+        '  default_resume: "示例简历A"\n'
         % (data / 'output').as_posix(),
         encoding='utf-8',
     )
@@ -482,7 +488,9 @@ GOAL_STUB_JS = """(() => {
       } else {
         current = {
           ...current, ...body,
-          hard_conditions: { ...current.hard_conditions, ...(body.hard_conditions || {}) },
+          // 跟真后端一致：`hard_conditions` 是**整对象替换**（src/goal_service.py）。
+          // 这里以前写的是浅合并，比后端宽松，会把这个 bug 盖住——桩不许比后端宽容。
+          hard_conditions: body.hard_conditions ?? current.hard_conditions,
           version: current.version + 1,
         };
       }
@@ -573,7 +581,7 @@ def state_ys10(session: Session, log) -> None:
     wait_text(session, '当前目标', 20)
     time.sleep(0.5)
     shot(session, 'ys-10-goal-card.png',
-         ['当前目标', '前端开发', '杭州', '版本 1', '暂停'],
+         ['当前目标', '前端开发', '杭州', '版本 1', '暂停', '简历 resume.md'],
          ['目标读取失败'])
 
     click_in(session, '[data-testid=goal-card]', '编辑')

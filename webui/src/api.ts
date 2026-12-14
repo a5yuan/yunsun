@@ -815,6 +815,25 @@ export interface GoalPatchResult {
 }
 
 /**
+ * 生效的默认简历**路径**。`/api/ai/resumes` 只给标签（`default_resume` 是 label），
+ * 目标要存的是路径，所以从行里挑。YS-10：目标建出来时把简历一起存下，
+ * 两个目标才能是不同简历。
+ *
+ * 读不到就回 `null`：简历是选填，不因为它没配（或接口暂不可用）就拦下保存目标；
+ * 结果是目标上「简历 未指定」，界面上看得见，不会冒充有简历。
+ */
+export async function defaultResumePath(): Promise<string | null> {
+  try {
+    const res = await api.getAiResumes();
+    const rows = res.resumes || [];
+    const row = rows.find((r) => r.is_default) || rows.find((r) => r.exists) || null;
+    return row?.path || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 目标相关的请求**不抛 HTTP 错误**：后端把 `NEED_CONFIRM` 和 404 都放在
  * `{ok:false,...}` 里，调用方要按 `ok`/`code` 分流，不能让 4xx 变成一句
  * “409 Conflict”。只有连不上时抛。

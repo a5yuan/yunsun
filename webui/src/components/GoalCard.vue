@@ -3,9 +3,9 @@
 
   三条不许含糊的约束：
 
-  1. **改硬条件先确认**。岗位 / 城市 / 平台 / 工作方式变了，先展示「旧值 → 新值」
+  1. **改硬条件先确认**。城市 / 平台 / 工作方式变了，先展示「旧值 → 新值」
      和「将产生版本 N+1」，用户点确认才发 `PATCH {confirm:true}`；取消不写库、
-     也不吃掉已填的输入。
+     也不吃掉已填的输入。岗位（`query`）不是硬条件：直接改、不增版本。
   2. **不谎称已保存**。保存或暂停失败时保留原状态与输入，摆出错误和重试；
      只有后端真的回了 goal 才更新卡片。
   3. **没有目标就明说手动模式**，不自动补建、不假装有目标（旧用户不强制补填）。
@@ -14,7 +14,7 @@
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { api, type Goal } from "@/api";
+import { api, defaultResumePath, type Goal } from "@/api";
 import { useEngine } from "@/stores/engine";
 import { GlassButton, GlassDialog, GlassInput } from "@/ui";
 
@@ -26,8 +26,14 @@ const loadError = ref("");
 const busy = ref(false);
 const error = ref("");
 
-/** 硬条件：改这些必须逐项确认（YS-10「新增、放宽或删除硬条件均须确认」）。 */
-const HARD_FIELDS = ["query", "city", "platform", "work_mode"] as const;
+/**
+ * 硬条件：改这些必须逐项确认（YS-10「新增、放宽或删除硬条件均须确认」）。
+ *
+ * **`query` 不在这里，这条写死，不再摇摆**：后端 `hard_conditions` 存的是
+ * city / platform / work_mode 这类限制项，岗位文本只随 `patch.query` 提交
+ * （`src/goal_service.py` 的 `_diff` 只比 `hard_conditions`，改岗位不增版本）。
+ */
+const HARD_FIELDS = ["city", "platform", "work_mode"] as const;
 const LABELS: Record<string, string> = {
   query: "岗位",
   city: "城市",
@@ -53,6 +59,11 @@ const statusLabel = (v: Goal["status"]) => (v === "paused" ? "已暂停" : "进�
 const show = (v: unknown) => {
   const s = v === null || v === undefined ? "" : String(v).trim();
   return s ? s : "未指定";
+};
+/** 简历只显示文件名：路径太长会把卡片撑破，用户认的是文件名。 */
+const resumeName = (path: string | null | undefined) => {
+  const name = (path || "").trim().split(/[\\/]/).pop() || "";
+  return name || "未指定";
 };
 
 const dirty = computed(() => {
@@ -126,8 +137,7 @@ function buildPatch(g: Goal) {
   const query = draft.value.query.trim();
   const city = draft.value.city.trim();
   if (query !== (g.query || "")) {
-    patch.query = query;
-    hard.push("query");
+    patch.query = query; // 普通字段：直接改，不弹硬条件确认、不增版本
   }
   if (city !== (g.city || "")) {
     (patch as any).city = city || null;
@@ -165,22 +175,43 @@ async function save() {
     editing.value = false;
     return;
   }
+  // 每次都发**整对象**硬条件（不随本次改动裁剪），只改岗位时也发
+  const body = { ...patch, hard_conditions: hardConditions(g, patch) };
   if (hard.length) {
     // 硬条件先摆差异，用户点确认才写；这一步一个请求都不发
-    pendingPatch.value = { ...patch, hard_conditions: hardConditions(patch) };
+    pendingPatch.value = body;
     rows.value = confirmRows(g, patch);
     nextVersion.value = g.version + 1;
     return;
   }
-  await submit(patch);
+  await submit(body);
 }
 
-function hardConditions(patch: Record<string, unknown>) {
-  const hard: Record<string, unknown> = {};
-  for (const key of ["city", "platform", "work_mode"]) {
-    if (key in patch) hard[key] = patch[key];
-  }
-  return hard;
+/**
+ * 组装 `hard_conditions` 的**整对象**。
+ *
+ * 后端 PATCH 是整对象替换（`src/goal_service.py`：`updates.extend(["version = ?",
+ * "hard_conditions = ?"])`），只发本次改动的键会把没改的键从库里抹掉 ——
+ * R3 的 bug 就是「只改城市 → 硬条件只剩 `{city}`」。所以这里以当前
+ * `goal.hard_conditions` 为底，把本次改动盖上去：
+ *
+ * - `platform` / `work_mode` 创建时就是硬条件，这两个键**始终完整**；
+ * - `city` 只在「原本就是硬条件」或「本次在卡片上明确改了城市」时才写：
+ *   首次引导没勾「只看这个城市」建出来的目标，不会因为一次无关保存就偷偷变硬；
+ * - `query` 永不进入硬条件。
+ */
+function hardConditions(g: Goal, patch: Record<string, unknown>): Record<string, unknown> {
+  const base = { ...(g.hard_conditions || {}) };
+  delete base.query;
+  const next: Record<string, unknown> = {
+    ...base,
+    platform:
+      "platform" in patch ? patch.platform : (base.platform ?? g.platform ?? ""),
+    work_mode:
+      "work_mode" in patch ? patch.work_mode : (base.work_mode ?? g.work_mode ?? null),
+  };
+  if ("city" in patch) next.city = patch.city;
+  return next;
 }
 
 async function submit(patch: Record<string, unknown>, confirmIt = false) {
@@ -281,6 +312,13 @@ async function saveCurrentAsGoal() {
       city: engine.params.city_name || null,
       query,
       work_mode: engine.params.keyword_search ? "keyword" : "manual",
+      // 简历随目标一起存：两个目标可以有不同简历（本单只做保存与显示）
+      resume_path: await defaultResumePath(),
+      hard_conditions: {
+        city: engine.params.city_name || null,
+        platform: engine.params.site || "",
+        work_mode: engine.params.keyword_search ? "keyword" : "manual",
+      },
     });
     if (!res.ok || !res.goal) throw new Error(res.error || "目标未保存");
     applyGoal(res.goal);
@@ -327,6 +365,7 @@ onMounted(load);
         <span class="text-xs text-fg-subtle">城市 {{ show(goal.city) }}</span>
         <span class="text-xs text-fg-subtle">平台 {{ platformName(goal.platform) }}</span>
         <span class="text-xs text-fg-subtle">工作方式 {{ workModeLabel(goal.work_mode) }}</span>
+        <span class="text-xs text-fg-subtle" data-testid="goal-resume">简历 {{ resumeName(goal.resume_path) }}</span>
 
         <span class="flex-1" />
         <GlassButton v-if="!editing" size="sm" variant="ghost" :disabled="busy" @click="startEdit">
