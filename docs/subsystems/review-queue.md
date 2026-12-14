@@ -37,6 +37,39 @@
 - 不触发沟通 / 发送，`drafted` 不转 `submitted`。
 - 路由保留旧字段与状态码：`jobs/file/files`、`ok/record/error`；未知平台在 `/api/results` 仍先 `_require_platform` 再进服务（避免 `load_config` 建垃圾目录）。
 
+## 历史导入（YS-09-A）
+
+旧 `jobs_*.json` / `tracking.json` 到工作台候选区的入口。A 切片只做检查与
+候选写入；切换、回退和跨进程单写锁属于 YS-09-B。
+
+| 入口 | 响应 |
+|---|---|
+| `GET /api/history/inspect` | `{ok:true, report}`；`report` 含 `batch_id`、`checked_at`、`writer`、`platforms`、`files`、`jobs`、`unrecognized`、`diffs`、`can_switch` |
+| `POST /api/history/stage {batch_id}` | `{ok:true, staged, jobs}`；`staged` 是相对文件路径列表 |
+
+失败返回 `{ok:false, error, detail?}`。源文件在 inspect 后变化时 `stage`
+返回 409 `SOURCE_CHANGED`；工作台已切到 SQLite 时返回 409 `ALREADY_ACTIVE`。
+
+- **inspect 只读**：只扫描 `output/{platform}/jobs_*.json` 与
+  `output/{platform}/tracking.json`，不建库、不写库、不删源文件。
+  BOSS 根级 `output/tracking.json` 仅在 `output/boss/tracking.json` 不存在时
+  作为旧兼容入口读取一次，避免把已复制的记录算两遍。
+- **批次号**：按相对路径排序，结合每个文件内容的 SHA-256 生成；任何源文件
+  内容变化都会得到新批次，旧 `batch_id` 不能再 stage。
+- **稳定键**：BOSS 用 `encrypt_job_id`。只有易变 `security_id` 的条目进
+  `unrecognized` 待核实，不猜、不导入；孤立 tracking 项、未知状态和损坏
+  文件同样阻断 `can_switch`。
+- **stage 幂等**：经 `WorkspaceStore.prepare()` 应用 `0003_history.sql`，在
+  一个 `BEGIN IMMEDIATE` 事务里整体替换 `jobs` / `job_occurrences` /
+  `job_reviews` 候选区，重复 stage 同一批的岗位数、出现次数和状态一致。
+  只写候选区，不写 `history_route`。
+- **状态映射**：`shortlisted → drafted=1`，`applied → submitted=1`，
+  `new/skipped → 0/0`；草稿不折算成提交。`review_json` 只保留
+  `status/note/updated_at/reply_*` 白名单字段。
+- **首次检查不通过**：候选区为空时 `diffs` 是所有待导入岗位，
+  `can_switch=false`；stage 后重新 inspect 才会归零。前端不要把首次扫描的
+  「待导入」当成冲突差异展示。
+
 ## 依赖方向
 
 ```
@@ -47,12 +80,14 @@ webui/src/pages/ReviewPage.vue
     /api/email/preview, /api/email/send, /api/email/status, /api/email/settings
 server/review.html → 同一批接口（旧版，待删除）
 server/app.py → src.review_service, src.runtime, src.tracking, src.core.browser,
-                src.utils.browser_behavior, src.config
+                src.utils.browser_behavior, src.config, src.history_migration
 src.review_service → src.config, src.runtime, src.tracking（server.tracer 仅在函数内延迟 import）
+src.history_migration → src.app_paths, src.storage.workspace_store, src.tracking
 src.tracking → src.config（延迟 import）
 ```
 
-`src/review_service.py` 与 `src/tracking.py` 都不依赖 FastAPI / 浏览器。
+`src/review_service.py`、`src/history_migration.py` 与 `src/tracking.py` 都不依赖
+FastAPI / 浏览器。
 
 ## 关键文件
 
@@ -64,6 +99,8 @@ src.tracking → src.config（延迟 import）
 | `server/review.html` | 旧独立复核页（仍可用，验收后删除） |
 | `src/tracking.py` | `Tracker`：读 / 写 `tracking.json` |
 | `src/review_service.py` | 历史读取 / 复核状态的服务层（YS-06），不依赖 HTTP |
+| `src/history_migration.py` | YS-09-A：旧 jobs/tracking 只读检查与候选区导入 |
+| `src/storage/migrations/0003_history.sql` | YS-09：`jobs` / `job_occurrences` / `job_reviews` / `history_route` |
 | `server/app.py` | `track_key`、`_job_files`、`_find_job`、`_with_browser`、`/api/focus`、`/api/greet` |
 | `src/adapters/boss.py` | `click_card`：Vue 点击优先，DOM 兜底（`/api/focus` 调用） |
 | `output/{platform}/tracking.json` | 状态库（不入库），BOSS 为 `output/boss/tracking.json` |

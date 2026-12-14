@@ -43,6 +43,7 @@ from src.email.guard import check_send
 from src.email.routing import draft_for_job
 from src.email.sender import load_history, record_sent, send_mail
 from src.goal_service import GoalError, GoalService
+from src.history_migration import HistoryError, HistoryMigration
 from src.occupancy import Occupancy
 from src.update import UpdateError, apply_update, check_latest, download
 
@@ -264,6 +265,8 @@ def api_reset_start_params(platform: str | None = None):
 
 # 目标服务只读写工作台库，不碰 config.yaml；旧用户没有 goals 时返回空数组。
 _goal_service = GoalService()
+# 历史导入 A 切片：只加只读检查与候选区写入，切换/回退在 YS-09-B。
+_history_migration = HistoryMigration()
 
 
 def _goal_error_response(exc: GoalError) -> JSONResponse:
@@ -445,6 +448,32 @@ def api_results(date: str | None = None, output_dir: str | None = None,
         platform = _require_platform(platform)
     return review_service.list_results(
         platform=platform, date=date, output_dir=output_dir, config_fn=get_config)
+
+
+def _history_error_response(exc: HistoryError) -> JSONResponse:
+    payload = {"ok": False, "error": exc.code}
+    if exc.detail:
+        payload["detail"] = exc.detail
+    return JSONResponse(status_code=exc.status_code, content=payload)
+
+
+@app.get("/api/history/inspect")
+def api_history_inspect():
+    """只读检查旧 jobs/tracking，返回批次与逐项差异。"""
+    try:
+        return {"ok": True, "report": _history_migration.inspect()}
+    except HistoryError as exc:
+        return _history_error_response(exc)
+
+
+@app.post("/api/history/stage")
+def api_history_stage(body: dict):
+    """把指定批次写入候选区；不切换、不删除源文件。"""
+    try:
+        result = _history_migration.stage(str(body.get("batch_id") or ""))
+    except HistoryError as exc:
+        return _history_error_response(exc)
+    return {"ok": True, "staged": result["staged"], "jobs": result["jobs"]}
 
 
 @app.websocket("/ws")
