@@ -43,6 +43,7 @@ from src.email.compose import build_draft
 from src.email.guard import check_send
 from src.email.routing import draft_for_job
 from src.email.sender import load_history, record_sent, send_mail
+from src.evaluation_service import EvaluationError, EvaluationService
 from src.goal_service import GoalError, GoalService
 from src.history_migration import HistoryError, HistoryMigration
 from src.occupancy import Occupancy
@@ -269,9 +270,17 @@ def api_reset_start_params(platform: str | None = None):
 _goal_service = GoalService()
 # 历史导入 A 切片：只加只读检查与候选区写入，切换/回退在 YS-09-B。
 _history_migration = HistoryMigration()
+# 岗位库 A 切片：分目标评分与申请占用；生产路由不接真实发送通道。
+_evaluation_service = EvaluationService()
 
 
 def _goal_error_response(exc: GoalError) -> JSONResponse:
+    payload: dict = {"ok": False, "error": exc.message, "code": exc.code}
+    payload.update(exc.extra)
+    return JSONResponse(status_code=exc.status_code, content=payload)
+
+
+def _evaluation_error_response(exc: EvaluationError) -> JSONResponse:
     payload: dict = {"ok": False, "error": exc.message, "code": exc.code}
     payload.update(exc.extra)
     return JSONResponse(status_code=exc.status_code, content=payload)
@@ -311,6 +320,49 @@ def api_goal_versions(goal_id: str):
         return {"ok": True, "versions": _goal_service.versions(goal_id)}
     except GoalError as exc:
         return _goal_error_response(exc)
+
+
+@app.get("/api/jobs/{job_id}/evaluations")
+def api_job_evaluations(job_id: str):
+    """岗位在每个目标下的当前评分，附带共享的已提交事实。"""
+    try:
+        result = _evaluation_service.list_for_job(job_id)
+        return {
+            "ok": True,
+            "submitted": result["submitted"],
+            "evaluations": result["evaluations"],
+        }
+    except EvaluationError as exc:
+        return _evaluation_error_response(exc)
+
+
+@app.post("/api/jobs/{job_id}/evaluations")
+def api_save_job_evaluation(job_id: str, body: dict):
+    """写一个目标下的评分；目标暂停或版本过期都拒绝，不写到新版本。"""
+    try:
+        evaluation = _evaluation_service.save(
+            job_id=job_id,
+            goal_id=body.get("goal_id"),
+            goal_version=body.get("goal_version"),
+            score=body.get("score"),
+            reasons=body.get("reasons"),
+        )
+        return {"ok": True, "evaluation": evaluation}
+    except EvaluationError as exc:
+        return _evaluation_error_response(exc)
+
+
+@app.post("/api/jobs/{job_id}/claims")
+def api_claim_job(job_id: str, body: dict):
+    """申请入口的占位路由：首版没有真实投递通道，一律拒绝。"""
+    return JSONResponse(
+        status_code=409,
+        content={
+            "ok": False,
+            "error": "当前版本未接入真实投递通道",
+            "code": "CHANNEL_DISABLED",
+        },
+    )
 
 
 @app.get("/api/cities")
