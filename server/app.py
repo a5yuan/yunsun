@@ -54,6 +54,7 @@ from src.update import UpdateError, apply_update, check_latest, download
 from .routes_discovery import router as _discovery_router
 from .routes_library import router as _library_router
 from .routes_runtime import router as _runtime_router
+from .routes_workbench import router as _workbench_router
 from .session import session
 from .tracer import tracer
 
@@ -67,6 +68,9 @@ app.include_router(_discovery_router)
 
 # YS-24 R2：历史岗位检索（列表 / 最小详情）
 app.include_router(_library_router)
+
+# YS-27 A：批量复核与投递工作台（只记录内部结果，不发送）
+app.include_router(_workbench_router)
 
 # 进程内平台占用登记表：采集 / 独立填充 / 单次页面操作 / 邮件批量发送共用。
 # 同一平台只放行一个，跨平台各占各的。用法见 src/occupancy.py。
