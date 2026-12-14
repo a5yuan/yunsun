@@ -14,8 +14,10 @@ import binascii
 import json
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import quote, unquote, urlsplit
 
 from src import app_paths
 from src.storage.workspace_store import (
@@ -127,6 +129,134 @@ def _delivery_status(
     if drafted:
         return "drafted"
     return "new"
+
+
+# 原平台白名单：详情接口只把「明确属于该平台」的公开 HTTPS 地址交给桌面壳。
+# 平台键与输出目录 / 适配器键一致（boss / zhaopin / xhs）。
+_PLATFORM_DOMAINS = {
+    "boss": ("zhipin.com",),
+    "zhipin": ("zhipin.com",),
+    "zhaopin": ("zhaopin.com",),
+    "xhs": ("xiaohongshu.com",),
+    "xiaohongshu": ("xiaohongshu.com",),
+}
+_BOSS_DETAIL_TEMPLATE = "https://www.zhipin.com/job_detail/{}.html"
+
+
+def _host_matches(hostname: str | None, domains: tuple[str, ...]) -> bool:
+    host = (hostname or "").lower().rstrip(".")
+    return any(host == domain or host.endswith("." + domain) for domain in domains)
+
+
+def _snapshot_time(fields: dict[str, Any]) -> str | None:
+    """快照采集时间；缺失或空串就是未知，不拿入库时间冒充。"""
+    value = fields.get("collected_at")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _parse_snapshot_time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    # Python 3.10 的 fromisoformat 不认尾缀 Z；先换成显式时区。
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _validated_original_url(
+    raw: str, platform: str, source_id: str
+) -> str | None:
+    """同时满足才返回原文：https、平台域名、平台一致、URL 带稳定 id。"""
+    domains = _PLATFORM_DOMAINS.get(platform)
+    if domains is None or not source_id:
+        return None
+    text = raw.strip()
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return None
+    if parsed.scheme != "https":
+        return None
+    if not _host_matches(parsed.hostname, domains):
+        return None
+    # 稳定 id 必须是一个完整的路径段：列表页 / 搜索页链接不算某条岗位的原文，
+    # `fake-<id>` 这种包含关系也不算。允许平台给 id 加 `.html` / `.htm` 后缀。
+    segments = [unquote(part) for part in (parsed.path or "").split("/") if part]
+    if not any(
+        segment == source_id or segment.startswith(source_id + ".")
+        for segment in segments
+    ):
+        return None
+    return text
+
+
+def _original_url(
+    fields: dict[str, Any], platform: str, source_id: str
+) -> str | None:
+    """确定这条岗位的公开原文地址；拿不准返回 ``None``，不造假链接。
+
+    快照没有显式链接时，只有 BOSS 的稳定 id（``encryptJobId``）能确定成
+    公开详情页，与 ``server/app.py:api_focus`` 打开的是同一形态。其他平台
+    不猜 URL 模板，缺链接就是缺链接。
+    """
+    name = (platform or "").strip().lower()
+    stable_id = (source_id or "").strip()
+    if not stable_id:
+        return None
+    explicit = fields.get("url")
+    if isinstance(explicit, str) and explicit.strip():
+        # 有链接但校验不过就拒绝，不拿模板顶替一个「看起来像」的地址。
+        return _validated_original_url(explicit, name, stable_id)
+    if name in ("boss", "zhipin"):
+        built = _BOSS_DETAIL_TEMPLATE.format(quote(stable_id, safe=""))
+        return _validated_original_url(built, name, stable_id)
+    return None
+
+
+def _candidate(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "file": item["file"],
+        "row_no": item["row_no"],
+        "snapshot_at": item["snapshot_at"],
+    }
+
+
+def _pick_snapshot(
+    occurrences: list[dict[str, Any]],
+) -> tuple[dict[str, Any], str | None, list[dict[str, Any]] | None]:
+    """选一份快照，返回 ``(chosen, snapshot_at, candidates)``。
+
+    最新时间唯一就用最新那份；时间并列 / 缺失 / 不可解析说明多版本先后
+    不确定，``candidates`` 列出全部来源供调用方选，字段仍只来自一份。
+    """
+    if len(occurrences) == 1:
+        only = occurrences[0]
+        return only, only["snapshot_at"], None
+
+    parsed = [
+        (_parse_snapshot_time(item["snapshot_at"]), item) for item in occurrences
+    ]
+    if all(stamp is not None for stamp, _ in parsed):
+        try:
+            latest = max(stamp for stamp, _ in parsed)
+        except TypeError:
+            # 时区感知与 naive 时间混在一起，无法比较先后。
+            latest = None
+        if latest is not None:
+            tied = [item for stamp, item in parsed if stamp == latest]
+            chosen = tied[0]
+            candidates = (
+                [_candidate(item) for item in occurrences] if len(tied) > 1 else None
+            )
+            return chosen, chosen["snapshot_at"], candidates
+
+    return occurrences[0], None, [_candidate(item) for item in occurrences]
 
 
 def _item(row: sqlite3.Row) -> dict[str, Any]:
@@ -302,71 +432,125 @@ class LibraryService:
         }
 
     def detail(self, job_id: str) -> dict[str, Any]:
-        """最小只读详情：job 字段 + 快照字段 + 提交事实。
+        """只读详情：单份快照 + 最新采集时间 + 提交事实 + 评估 + 原文校验。
 
-        同一岗位有多份 occurrence 时取 ``(file_key, row_no)`` 最早的一份，
-        不拼接不同版本；``source`` 告诉调用方用的是哪份快照。没有
-        occurrence 返回 ``NOT_FOUND``，不拿岗位头冒充快照。
+        同一岗位有多份 occurrence 时：每份 ``collected_at`` 都能解析且最新
+        时间唯一，就取该份；最新时间并列、或时间缺失 / 不可解析时无法确定
+        先后，字段仍只来自按 ``(file_key, row_no)`` 排序的第一份，同时返回
+        ``candidates`` 供调用方选来源，**不拼接**不同版本。
+
+        没有 occurrence 返回 ``NOT_FOUND``，不拿岗位头冒充快照。
         """
         key = _text(job_id, "job_id")
         if not key:
             raise LibraryError("INVALID_FIELD", "job_id 不能为空")
         with self._read() as connection:
-            row = connection.execute(
+            head = connection.execute(
                 "SELECT j.id AS job_id, j.platform, j.source_id, j.title, "
-                "j.updated_at, o.file_key, o.row_no, o.fields_json, "
+                "j.updated_at, "
                 "COALESCE(r.drafted, 0) AS drafted, "
                 "COALESCE(r.submitted, 0) AS submitted, "
                 "a.state AS claim_state "
                 "FROM jobs j "
                 "LEFT JOIN job_reviews r ON r.job_id = j.id "
                 "LEFT JOIN application_claims a ON a.job_id = j.id "
-                "LEFT JOIN job_occurrences o ON o.job_id = j.id "
-                "WHERE j.id = ? "
-                "ORDER BY o.file_key, o.row_no LIMIT 1",
+                "WHERE j.id = ?",
                 (key,),
             ).fetchone()
+            occurrence_rows = connection.execute(
+                "SELECT file_key, row_no, fields_json FROM job_occurrences "
+                "WHERE job_id = ? ORDER BY file_key, row_no",
+                (key,),
+            ).fetchall()
+            evaluation_rows = connection.execute(
+                "SELECT goal_id, goal_version, score, reasons_json, updated_at "
+                "FROM evaluations WHERE job_id = ? "
+                "ORDER BY score DESC, goal_id",
+                (key,),
+            ).fetchall()
 
-        if row is None:
+        if head is None:
             raise LibraryError("NOT_FOUND", "岗位不存在", status_code=404)
-        if row["fields_json"] is None:
+        if not occurrence_rows:
             raise LibraryError("NOT_FOUND", "岗位没有本地快照", status_code=404)
-        try:
-            fields = json.loads(row["fields_json"])
-        except (TypeError, ValueError) as exc:
-            raise LibraryError(
-                "DB_ERROR", f"岗位快照不可读: {exc}", status_code=500
-            ) from exc
-        if not isinstance(fields, dict):
-            raise LibraryError("DB_ERROR", "岗位快照不是对象", status_code=500)
 
-        submitted = bool(row["submitted"])
-        drafted = bool(row["drafted"])
-        claim_state = row["claim_state"]
-        collected_at = fields.get("collected_at")
-        snapshot_at = (
-            collected_at.strip()
-            if isinstance(collected_at, str) and collected_at.strip()
-            else None
-        )
+        occurrences: list[dict[str, Any]] = []
+        for row in occurrence_rows:
+            try:
+                fields = json.loads(row["fields_json"])
+            except (TypeError, ValueError) as exc:
+                raise LibraryError(
+                    "DB_ERROR", f"岗位快照不可读: {exc}", status_code=500
+                ) from exc
+            if not isinstance(fields, dict):
+                raise LibraryError("DB_ERROR", "岗位快照不是对象", status_code=500)
+            occurrences.append(
+                {
+                    "file": row["file_key"],
+                    "row_no": int(row["row_no"]),
+                    "fields": fields,
+                    "snapshot_at": _snapshot_time(fields),
+                }
+            )
+
+        chosen, snapshot_at, candidates = _pick_snapshot(occurrences)
+        fields = chosen["fields"]
+
+        submitted = bool(head["submitted"])
+        drafted = bool(head["drafted"])
+        claim_state = head["claim_state"]
+        platform = head["platform"]
+        source_id = head["source_id"]
+
+        evaluations: list[dict[str, Any]] = []
+        for row in evaluation_rows:
+            try:
+                reasons = json.loads(row["reasons_json"])
+            except (TypeError, ValueError) as exc:
+                raise LibraryError(
+                    "DB_ERROR", f"岗位评估不可读: {exc}", status_code=500
+                ) from exc
+            if not isinstance(reasons, list):
+                raise LibraryError("DB_ERROR", "岗位评估理由不是数组", status_code=500)
+            evaluations.append(
+                {
+                    "goal_id": row["goal_id"],
+                    "goal_version": int(row["goal_version"]),
+                    "score": int(row["score"]),
+                    "reasons": reasons,
+                    "evaluated_at": int(row["updated_at"]),
+                }
+            )
+
+        original_url = _original_url(fields, platform, source_id)
+        snapshot_title = fields.get("title")
+        if not isinstance(snapshot_title, str) or not snapshot_title.strip():
+            snapshot_title = head["title"]
+        else:
+            snapshot_title = snapshot_title.strip()
         result = dict(fields)
         result.update(
             {
-                "job_id": row["job_id"],
-                "platform": row["platform"],
-                "source_id": row["source_id"],
-                "title": row["title"],
-                "updated_at": int(row["updated_at"]),
+                "job_id": head["job_id"],
+                "platform": platform,
+                "source_id": source_id,
+                # 标题跟着选中的快照走；快照缺失时才退回岗位头。
+                "title": snapshot_title,
+                "updated_at": int(head["updated_at"]),
                 # 采集时间未知就是 None，不拿 updated_at 冒充。
                 "snapshot_at": snapshot_at,
-                "source": {
-                    "file": row["file_key"],
-                    "row_no": int(row["row_no"]),
-                },
+                "source": {"file": chosen["file"], "row_no": chosen["row_no"]},
                 "submitted": submitted,
                 "drafted": drafted,
                 "claim_state": claim_state,
                 "status": _delivery_status(submitted, drafted, claim_state),
+                "evaluations": evaluations,
+                "can_open_original": original_url is not None,
             }
         )
+        # 缺链接 / 域名不符就不返回地址键，前端据此显示「缺少原平台链接」。
+        if original_url is not None:
+            result["original_url"] = original_url
+        if candidates is not None:
+            result["candidates"] = candidates
         return result
