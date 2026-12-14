@@ -2,7 +2,9 @@
 
 [需求总表](../roadmap/agent-backlog.md) · [架构决策](../adr/0020-goal-driven-workspace.md)
 
-全部待开发，新增接口、结构与 SQL 为设计草案。按总表前置依赖派单，执行共用完成条件，隔离假数据。P0 不依赖 SQLite。
+进度（2026-12-14）：YS-01、YS-02、YS-03、YS-04、YS-05、YS-06、YS-08、YS-10 已完成并合入 `feat/yunsun-workspace`，各有回归测试与证据（`docs/evidence/`）；UI 可见的改动附真实桌面端截图（`docs/screenshots/ui-audit-2026-12-14/`）。其余工单仍待派。
+
+新增接口、结构与 SQL 为设计草案。按总表前置依赖派单，执行共用完成条件，隔离假数据。P0 不依赖 SQLite。
 
 | 详设 | 交付目标 | 前置编号 |
 |---|---|---|
