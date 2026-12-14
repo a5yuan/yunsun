@@ -1359,3 +1359,98 @@ export const libraryApi = {
       `/api/library/jobs/${encodeURIComponent(jobId)}/detail`
     ),
 };
+
+// ============================================================================
+// 批量工作台（YS-27 / ADR-0021）
+// ============================================================================
+
+/**
+ * 四种批量动作。**没有**「批量授权发送」：站内只填不发、邮件逐份确认（ADR-0021），
+ * 所以这里不提供任何会直接对外发送的动作。
+ */
+export type WorkbenchAction = "review" | "favorite" | "prepare" | "enqueue";
+
+export interface WorkbenchBatchItem {
+  job_id: string;
+  /** done / skipped / failed；pending 是落库中间态，正常回包里不该出现 */
+  result: string;
+  reason?: string | null;
+}
+
+export interface WorkbenchBatch {
+  request_id: string;
+  action: WorkbenchAction;
+  state?: string;
+  counts?: { total?: number; done?: number; skipped?: number; failed?: number };
+  items: WorkbenchBatchItem[];
+}
+
+export interface WorkbenchBatchResponse {
+  ok: boolean;
+  /** true = 同 request_id 命中上次结果，后端没有再跑一遍（幂等回放） */
+  replayed?: boolean;
+  batch: WorkbenchBatch;
+}
+
+export interface WorkbenchBoardQuery {
+  bucket?: string;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface WorkbenchBoardResponse {
+  ok: boolean;
+  bucket: string;
+  items: LibraryJob[];
+  total: number;
+  next_cursor: string | null;
+}
+
+export const workbenchApi = {
+  /**
+   * 建批次：request_id 由前端生成并冻结提交内容，后端按号幂等去重
+   * （同号不同内容拒绝）。失败用 jsonFetchWithReason，好让 400 的原因露在界面上。
+   */
+  createBatch: (body: {
+    request_id: string;
+    action: WorkbenchAction;
+    job_ids: string[];
+  }) =>
+    jsonFetchWithReason<WorkbenchBatchResponse>("/api/workbench/batches", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /** 按 request_id 找回批次逐项结果（刷新后核对用）。 */
+  batch: (requestId: string) =>
+    jsonFetchWithReason<WorkbenchBatchResponse>(
+      `/api/workbench/batches/${encodeURIComponent(requestId)}`
+    ),
+
+  /**
+   * 桶视图（待复核 / 待准备 / 待投递 / 待核实 / 已投递）。
+   * 本片列表仍走 `libraryApi.jobs`（交付要求），桶视图留给下一片接线。
+   */
+  board: (params: WorkbenchBoardQuery = {}) => {
+    const sp = new URLSearchParams();
+    if (params.bucket) sp.set("bucket", params.bucket);
+    if (typeof params.limit === "number") sp.set("limit", String(params.limit));
+    if (params.cursor) sp.set("cursor", params.cursor);
+    const qs = sp.toString();
+    return jsonFetchWithReason<WorkbenchBoardResponse>(
+      `/api/workbench/board${qs ? `?${qs}` : ""}`
+    );
+  },
+
+  /** 收藏用独立关系（不删岗位）：POST 加 / DELETE 取消。 */
+  favorite: (jobId: string) =>
+    jsonFetchWithReason<{ ok: boolean }>(
+      `/api/workbench/favorites/${encodeURIComponent(jobId)}`,
+      { method: "POST" }
+    ),
+  unfavorite: (jobId: string) =>
+    jsonFetchWithReason<{ ok: boolean }>(
+      `/api/workbench/favorites/${encodeURIComponent(jobId)}`,
+      { method: "DELETE" }
+    ),
+};
