@@ -1374,13 +1374,26 @@ export interface WorkbenchBatchItem {
   job_id: string;
   /** done / skipped / failed；pending 是落库中间态，正常回包里不该出现 */
   result: string;
+  /** 后端稳定短码：REVIEWED / ALREADY_SUBMITTED / CLAIM_PENDING / NEEDS_VERIFICATION ... */
   reason?: string | null;
+  updated_at?: number;
 }
+
+/** 由 counts 派生（server/src/workbench_service.py::_batch）。 */
+export type WorkbenchBatchState =
+  | "pending"
+  | "done"
+  | "skipped"
+  | "failed"
+  | "partial";
 
 export interface WorkbenchBatch {
   request_id: string;
   action: WorkbenchAction;
-  state?: string;
+  /** 冻结时的提交顺序，回放比较按顺序，前端不要重排 */
+  job_ids?: string[];
+  created_at?: number;
+  state?: WorkbenchBatchState;
   counts?: { total?: number; done?: number; skipped?: number; failed?: number };
   items: WorkbenchBatchItem[];
 }
@@ -1398,12 +1411,34 @@ export interface WorkbenchBoardQuery {
   cursor?: string | null;
 }
 
+/**
+ * 看板行（server/src/workbench_service.py::_board_item）。
+ * 不是完整 `LibraryJob`：只带看板要展示的列加几个布尔标记。
+ */
+export interface WorkbenchBoardItem {
+  job_id: string;
+  platform: string;
+  title: string;
+  company: string;
+  updated_at: number;
+  submitted: boolean;
+  drafted: boolean;
+  claim_state: string | null;
+  status: string;
+  favorited: boolean;
+  reviewed: boolean;
+  enqueued: boolean;
+  bucket: string;
+}
+
 export interface WorkbenchBoardResponse {
   ok: boolean;
   bucket: string;
-  items: LibraryJob[];
+  items: WorkbenchBoardItem[];
   total: number;
   next_cursor: string | null;
+  /** 五桶计数（review / prepare / enqueue / verify / submitted）；空 bucket 也返回 */
+  counts?: Record<string, number>;
 }
 
 export const workbenchApi = {

@@ -1,8 +1,11 @@
 """YS-27 UI：批量工作台骨架（列表多选 / 确认冻结 / 结果汇总）的行为断言。
 
 真跑 Vue 组件 + Pinia store，**不启后端**：vite lib build 出真实产物，Playwright 加载后
-把 `libraryApi.jobs` / `workbenchApi.createBatch` 换成**桩**（照 work/legion/echo-ys27a-ui.md
-的契约回包，不是真实接口 —— Charlie 的 `/api/workbench/batches` 还没落到 legion/charlie-r10）。
+把 `libraryApi.jobs` / `workbenchApi.createBatch` 换成**桩**（回包字段照 `POST /api/workbench/batches`
+的真实形状：`{ok, replayed, batch:{request_id, action, job_ids, created_at, state, counts, items}}`，
+`reason` 用 `src/workbench_service.py` 的稳定短码 `ALREADY_SUBMITTED` / `NEEDS_VERIFICATION` /
+`CLAIM_PENDING` / `NOT_FOUND`；**因为是桩，本文件不是真实接口联调结论**，
+真接口由 `tests/test_ys27_workbench.py`（TestClient 走 `server/routes_workbench.py`）覆盖）。
 断言的是**界面契约**：
 
 1. 「当前页全选」只选已加载项，不发额外请求；「选择全部匹配」按 `next_cursor` 走完所有页，
@@ -10,8 +13,9 @@
 2. 筛选变更清空未确认的选择并提示「筛选已变化，请重新选择」，游标回到第一页；
 3. 点确认时深拷贝并冻结 job_ids：请求在途时改选择，发出去的那一批不变；
 4. 请求中禁用重复提交，重复点击只发一次；
-5. 结果汇总写清 成功 / 跳过 / 失败 与逐项 reason，并给出
-   「已投 X、待核实 Y、已被占用 Z」的排除汇总。
+5. 结果汇总写清 成功 / 跳过 / 失败 与逐项 reason（短码译成中文，未知短码原样显示），并给出
+   「已投 X、待核实 Y、已被占用 Z」的排除汇总（按服务端短码归类，兼容小写旧写法）；
+6. 失败重试复用同一个 `request_id`（与 `job_ids` 一起冻结），成功后再开新弹窗才换新号。
 
 可重复检查（断言失败时先跑这两条，再谈「没复现」）：
 
@@ -389,16 +393,17 @@ class TestYS27WorkbenchUI(unittest.TestCase):
             page.locator('[data-testid=workbench-confirm-ok]').click()
             page.wait_for_timeout(60)
 
+            # reason 用后端真实短码（src/workbench_service.py）
             resolve_batch(page, {
-                'request_id': 'wb-test', 'action': 'enqueue', 'state': 'done',
+                'request_id': 'wb-test', 'action': 'enqueue', 'state': 'partial',
                 'counts': {'total': 6, 'done': 2, 'skipped': 3, 'failed': 1},
                 'items': [
-                    {'job_id': 'job-1', 'result': 'done', 'reason': None},
-                    {'job_id': 'job-2', 'result': 'done', 'reason': None},
-                    {'job_id': 'job-3', 'result': 'skipped', 'reason': 'already_submitted'},
-                    {'job_id': 'job-4', 'result': 'skipped', 'reason': 'unknown 待核实'},
-                    {'job_id': 'job-5', 'result': 'skipped', 'reason': 'occupied：pending claim'},
-                    {'job_id': 'job-6', 'result': 'failed', 'reason': 'db busy'},
+                    {'job_id': 'job-1', 'result': 'done', 'reason': 'ENQUEUED'},
+                    {'job_id': 'job-2', 'result': 'done', 'reason': 'ENQUEUED'},
+                    {'job_id': 'job-3', 'result': 'skipped', 'reason': 'ALREADY_SUBMITTED'},
+                    {'job_id': 'job-4', 'result': 'skipped', 'reason': 'NEEDS_VERIFICATION'},
+                    {'job_id': 'job-5', 'result': 'skipped', 'reason': 'CLAIM_PENDING'},
+                    {'job_id': 'job-6', 'result': 'failed', 'reason': 'NOT_FOUND'},
                 ],
             })
             self.assertEqual(
@@ -414,12 +419,45 @@ class TestYS27WorkbenchUI(unittest.TestCase):
                 rows.nth(i).get_attribute('data-job-id'): rows.nth(i).inner_text()
                 for i in range(rows.count())
             }
-            self.assertIn('already_submitted', by_id['job-3'])
-            self.assertIn('db busy', by_id['job-6'])
+            # 已知短码译成中文并保留原码，方便对照后端
+            self.assertIn('已投递', by_id['job-3'])
+            self.assertIn('ALREADY_SUBMITTED', by_id['job-3'])
+            self.assertIn('待核实', by_id['job-4'])
+            self.assertIn('NEEDS_VERIFICATION', by_id['job-4'])
+            self.assertIn('已被占用', by_id['job-5'])
             self.assertIn('跳过', by_id['job-4'])
             self.assertIn('失败', by_id['job-6'])
+            self.assertIn('岗位不存在', by_id['job-6'])
+            self.assertIn('已加入待投', by_id['job-1'])
+            # 未知 reason 原样显示，不隐藏
             self.assertEqual(
                 page.locator('[data-testid=workbench-result-item][data-result=failed]').count(), 1)
+
+            # 旧桩回包（小写短码 / 中文）仍归类到同一个排除汇总
+            page.locator('[data-testid=workbench-select-page]').click()
+            page.wait_for_timeout(60)
+            page.locator('[data-testid=workbench-action-enqueue]').click()
+            page.wait_for_timeout(60)
+            page.locator('[data-testid=workbench-confirm-ok]').click()
+            page.wait_for_timeout(60)
+            resolve_batch(page, {
+                'request_id': 'wb-legacy', 'action': 'enqueue', 'state': 'skipped',
+                'counts': {'total': 3, 'done': 0, 'skipped': 3, 'failed': 0},
+                'items': [
+                    {'job_id': 'job-1', 'result': 'skipped', 'reason': 'already_submitted'},
+                    {'job_id': 'job-2', 'result': 'skipped', 'reason': 'unknown 待核实'},
+                    {'job_id': 'job-3', 'result': 'skipped', 'reason': 'occupied：pending claim'},
+                ],
+            })
+            self.assertEqual(
+                flat(page, 'workbench-summary-excluded'),
+                '排除汇总：已投1、待核实1、已被占用1')
+            rows = page.locator('[data-testid=workbench-result-item]')
+            by_id = {
+                rows.nth(i).get_attribute('data-job-id'): rows.nth(i).inner_text()
+                for i in range(rows.count())
+            }
+            self.assertIn('occupied：pending claim', by_id['job-3'])
 
     # 7. 提交失败把后端原因摆出来，不静默吞掉 ────────────────────────
     def test_submit_failure_shows_reason_and_keeps_dialog(self):
@@ -438,6 +476,61 @@ class TestYS27WorkbenchUI(unittest.TestCase):
             self.assertEqual(page.locator('[data-testid=workbench-confirm]').count(), 1)
             self.assertFalse(page.locator('[data-testid=workbench-confirm-ok]').is_disabled())
             self.assertEqual(page.locator('[data-testid=workbench-result]').count(), 0)
+
+    # 8. 失败重试复用同一个 request_id（与 job_ids 一起冻结）───────────
+    def test_retry_reuses_frozen_request_id(self):
+        pages = {'': page_of(PAGE1, 3, None)}
+        with page_at(self.bundle, pages) as page:
+            select_rows(page, ['job-1'])
+            page.locator('[data-testid=workbench-action-prepare]').click()
+            page.wait_for_timeout(60)
+            page.evaluate("""() => {
+              ys27.workbenchApi.createBatch = async (body) => {
+                window.__batchCalls.push(JSON.parse(JSON.stringify(body)));
+                throw new Error('DB_BUSY 数据库忙');
+              };
+            }""")
+            page.locator('[data-testid=workbench-confirm-ok]').click()
+            page.wait_for_timeout(80)
+            self.assertIn('DB_BUSY', flat(page, 'workbench-confirm-error'))
+            first = page.evaluate('__batchCalls[0]')
+
+            # 弹窗还在，再点一次确认：重试沿用同一个 request_id 与同一批 job_ids
+            page.evaluate("""() => {
+              window.__pendingBatches = [];
+              ys27.workbenchApi.createBatch = (body) => {
+                window.__batchCalls.push(JSON.parse(JSON.stringify(body)));
+                window.__rawBodies.push(body);
+                return new Promise((resolve) => window.__pendingBatches.push({ body, resolve }));
+              };
+            }""")
+            page.locator('[data-testid=workbench-confirm-ok]').click()
+            page.wait_for_timeout(60)
+            self.assertEqual(page.evaluate('__batchCalls.length'), 2)
+            second = page.evaluate('__batchCalls[1]')
+            self.assertEqual(second['request_id'], first['request_id'])
+            self.assertEqual(second['job_ids'], first['job_ids'])
+            self.assertEqual(second['action'], first['action'])
+            self.assertTrue(page.evaluate('Object.isFrozen(__rawBodies[0].job_ids)'))
+
+            resolve_batch(page, {
+                'request_id': first['request_id'], 'action': 'prepare', 'state': 'done',
+                'counts': {'total': 1, 'done': 1, 'skipped': 0, 'failed': 0},
+                'items': [{'job_id': 'job-1', 'result': 'done', 'reason': 'DRAFTED'}],
+            })
+            self.assertEqual(page.locator('[data-testid=workbench-confirm]').count(), 0)
+
+            # 成功后再开一个新弹窗：换新号，不能把上一批的号带过去
+            page.locator('[data-testid=workbench-clear-select]').click()
+            page.wait_for_timeout(40)
+            select_rows(page, ['job-2'])
+            page.locator('[data-testid=workbench-action-review]').click()
+            page.wait_for_timeout(60)
+            page.locator('[data-testid=workbench-confirm-ok]').click()
+            page.wait_for_timeout(60)
+            third = page.evaluate('__batchCalls[2]')
+            self.assertNotEqual(third['request_id'], first['request_id'])
+            self.assertEqual(third['job_ids'], ['job-2'])
 
 
 if __name__ == '__main__':

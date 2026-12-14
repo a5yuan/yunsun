@@ -16,9 +16,13 @@
  * 4. 点确认时**深拷贝 job_ids 并冻结**，之后改选择不影响已经发出去的这一批；
  *    请求中禁用重复提交（一次点击只发一个批次）。
  *
- * 结果汇总里的排除项（已投 / 待核实 / 已被占用）是从 skipped 项的 `reason` 归类的，
- * 兼容短码（already_submitted / unknown / occupied）与中文文案，因为后端 reason 口径
- * 由 Charlie 的批次接口定，前端只做展示、不猜结论。
+ * 结果汇总里的排除项（已投 / 待核实 / 已被占用）是从 skipped 项的 `reason` 归类的。
+ * `reason` 口径以 `src/workbench_service.py` 为准（稳定短码，见 `REASON_TEXT`）：
+ * `ALREADY_SUBMITTED` / `NEEDS_VERIFICATION` / `CLAIM_PENDING`；同时兼容旧写法的
+ * 小写短码（already_submitted / unknown / occupied）与中文文案。
+ *
+ * request_id 在弹确认框时生成并存进 confirm（与 job_ids 一起冻结），失败重试复用
+ * 同一个 request_id：后端按号幂等回放，不会因为「响应丢了再点一次」变出第二批。
  */
 import { computed, onMounted, ref, watch } from "vue";
 import { libraryApi, workbenchApi, type LibraryJob, type WorkbenchAction, type WorkbenchBatch } from "@/api";
@@ -239,10 +243,16 @@ async function selectAllMatching() {
 // ============================================================================
 // 动作条：确认 → 深拷贝冻结 → 提交（请求中禁止重复提交）
 // ============================================================================
-const confirm = ref<{ open: boolean; action: WorkbenchAction | null; ids: string[] }>({
+const confirm = ref<{
+  open: boolean;
+  action: WorkbenchAction | null;
+  ids: string[];
+  requestId: string;
+}>({
   open: false,
   action: null,
   ids: [],
+  requestId: "",
 });
 const submitting = ref(false);
 const submitError = ref("");
@@ -252,13 +262,13 @@ const replayed = ref(false);
 function openConfirm(action: WorkbenchAction) {
   if (!selected.value.size || submitting.value) return;
   submitError.value = "";
-  // 弹窗里摆的是此刻的选择快照；真正提交时还会再深拷贝冻结一次
-  confirm.value = { open: true, action, ids: [...selected.value] };
+  // 弹窗里摆的是此刻的选择快照；request_id 一起冻结，重试沿用同一个号
+  confirm.value = { open: true, action, ids: [...selected.value], requestId: newRequestId() };
 }
 
 function cancelConfirm() {
   if (submitting.value) return; // 请求在途不给取消，避免「界面说取消了、后端还在跑」
-  confirm.value = { open: false, action: null, ids: [] };
+  confirm.value = { open: false, action: null, ids: [], requestId: "" };
 }
 
 function newRequestId(): string {
@@ -274,17 +284,18 @@ async function confirmSubmit() {
   // 确认时深拷贝并冻结：之后无论界面怎么改选择，发出去的就是这一批
   const frozen: string[] = Object.freeze([...confirm.value.ids]) as string[];
   if (!frozen.length) return;
+  const requestId = confirm.value.requestId || newRequestId();
   submitting.value = true;
   submitError.value = "";
   try {
     const r = await workbenchApi.createBatch({
-      request_id: newRequestId(),
+      request_id: requestId,
       action,
       job_ids: frozen,
     });
     result.value = r.batch;
     replayed.value = !!r.replayed;
-    confirm.value = { open: false, action: null, ids: [] };
+    confirm.value = { open: false, action: null, ids: [], requestId: "" };
   } catch (e: any) {
     submitError.value = String(e?.message || e);
   } finally {
@@ -311,6 +322,32 @@ const counts = computed(() => {
 
 const RESULT_TEXT: Record<string, string> = { done: "成功", skipped: "跳过", failed: "失败" };
 
+/**
+ * 后端 `reason` 的展示文案（口径 = `src/workbench_service.py` 的稳定短码）。
+ * 只做翻译，不做判定；遇到未知短码原样显示，不隐藏。
+ */
+const REASON_TEXT: Record<string, string> = {
+  REVIEWED: "已标记复核",
+  FAVORITED: "已收藏",
+  DRAFTED: "已准备草稿",
+  ENQUEUED: "已加入待投",
+  ALREADY_SUBMITTED: "已投递，不再入队",
+  CLAIM_PENDING: "已被占用（投递中）",
+  NEEDS_VERIFICATION: "待核实，需先核实结果",
+  ALREADY_REVIEWED: "此前已复核",
+  ALREADY_FAVORITE: "此前已收藏",
+  ALREADY_DRAFTED: "此前已准备草稿",
+  ALREADY_ENQUEUED: "此前已加入待投",
+  NOT_FOUND: "岗位不存在",
+};
+
+/** 短码 → `中文（CODE）`；不在表里的原样返回。 */
+function reasonText(reason: string): string {
+  const code = reason.trim();
+  const label = REASON_TEXT[code.toUpperCase()];
+  return label ? `${label}（${code}）` : reason;
+}
+
 /** 排除项归类：只看 skipped 项的 reason。顺序有意义——已投优先于占用。 */
 const excluded = computed(() => {
   const out = { submitted: 0, unknown: 0, occupied: 0 };
@@ -319,8 +356,8 @@ const excluded = computed(() => {
     if (it.result !== "skipped") continue;
     const reason = String(it.reason || "").toLowerCase();
     if (/already_submitted|已投/.test(reason)) out.submitted += 1;
-    else if (/unknown|待核实/.test(reason)) out.unknown += 1;
-    else if (/occupied|pending|占用/.test(reason)) out.occupied += 1;
+    else if (/needs_verification|unknown|待核实/.test(reason)) out.unknown += 1;
+    else if (/claim_pending|occupied|pending|占用/.test(reason)) out.occupied += 1;
   }
   return out;
 });
@@ -548,7 +585,7 @@ function formatUpdated(ts: number | null | undefined): string {
           :data-result="it.result"
         >
           {{ it.job_id }} · {{ RESULT_TEXT[it.result] || it.result }}
-          <span v-if="it.reason" data-testid="workbench-result-reason">· {{ it.reason }}</span>
+          <span v-if="it.reason" data-testid="workbench-result-reason">· {{ reasonText(it.reason) }}</span>
         </li>
       </ul>
     </section>
