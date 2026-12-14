@@ -2,7 +2,7 @@
 /**
  * 左侧悬浮导航栏（ADR-0018）。
  *
- * 窄图标条常驻，鼠标悬停滑出文字标签。5 个入口：操作/岗位/复核/统计 + 设置（沉底）。
+ * 窄图标条常驻，鼠标悬停滑出文字标签。6 个入口：操作/岗位/工作台/复核/统计 + 设置（沉底）。
  * 用 useNav 的 activePage 管当前页；点图标切页。
  */
 import { useNav, type PageKey } from "@/composables/useNav";
@@ -26,6 +26,11 @@ const items: NavItem[] = [
     key: "jobs",
     label: "岗位",
     icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v16"/>',
+  },
+  {
+    key: "workbench",
+    label: "工作台",
+    icon: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   },
   {
     key: "review",

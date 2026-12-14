@@ -7,6 +7,7 @@ import { useNav } from "@/composables/useNav";
 import NavRail from "@/components/NavRail.vue";
 import OperationPage from "@/pages/OperationPage.vue";
 import JobsPage from "@/pages/JobsPage.vue";
+import WorkbenchPage from "@/pages/WorkbenchPage.vue";
 import ReviewPage from "@/pages/ReviewPage.vue";
 import StatsPage from "@/pages/StatsPage.vue";
 import SettingsPage from "@/pages/SettingsPage.vue";
@@ -279,6 +280,7 @@ onBeforeUnmount(() => {
           <!-- 用 v-show 保活：日志/结果/配置状态切页不丢，导览也能定位到元素 -->
           <OperationPage v-show="activePage === 'operation'" />
           <JobsPage v-show="activePage === 'jobs'" />
+          <WorkbenchPage v-show="activePage === 'workbench'" />
           <ReviewPage v-show="activePage === 'review'" />
           <StatsPage v-show="activePage === 'stats'" />
           <SettingsPage v-show="activePage === 'settings'" />
