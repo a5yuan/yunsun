@@ -82,6 +82,11 @@ webui → /api, /ws（HTTP/WS，不 import Python）
 | GET | `/api/goals/{id}/versions` | 硬条件历史（版本倒序） |
 | GET | `/api/cities` | 城市列表（缓存优先） |
 | POST | `/api/cities/refresh` | 页内 fetch `city.json` |
+| GET | `/api/library/jobs` | 历史岗位检索：`q` / `status` / `platform` / `limit` / `cursor`，返回 `{ok, items, total, next_cursor}`；非法 cursor → 400 `BAD_CURSOR` |
+| GET | `/api/library/jobs/{job_id}` | 历史岗位最小详情：快照字段 + `snapshot_at` + `source` + 共享提交事实；无快照 404 `NOT_FOUND` |
+| GET | `/api/runtime/state` | 桌面运行状态快照；未注入运行时返回 503 `RUNTIME_UNAVAILABLE` |
+| POST | `/api/runtime/command` | `hide` / `show` / `quit`；旧 `run_id` → 409 `STALE_RUN`，同一 `request_id` 重放只读进度 |
+| POST | `/api/runtime/close-behavior` | 保存关窗偏好 `{behavior: ask/tray/quit}`，只写 `desktop.close_behavior`；非法值 400 `INVALID_BEHAVIOR` |
 | POST | `/api/start` / `stop` / `pause` / `resume` | 任务控制；start 返回 `task_id`（`site` 或别名 `platform` 指定平台），其余可用 `task_id` 指定目标任务，缺省为当前任务 |
 | GET | `/api/status` | 运行状态、进度、待办动作、`failed_stage`（`collect` / `screen` / `fill` / `null`，供前端「重试」只重跑失败段）；可用 `task_id` 查指定任务 |
 | POST | `/api/ack` | 用户完成扫码 / 确认；可用 `task_id` 指定目标任务 |

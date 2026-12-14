@@ -10,9 +10,14 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from src.desktop_runtime import DesktopRuntime, RuntimeCommandError
+from src.desktop_runtime import (
+    CLOSE_BEHAVIORS,
+    DesktopRuntime,
+    RuntimeCommandError,
+)
 
 router = APIRouter(prefix="/api/runtime", tags=["runtime"])
 
@@ -33,6 +38,10 @@ class RuntimeCommandBody(BaseModel):
     request_id: str
     action: str
     run_id: str | None = None
+
+
+class CloseBehaviorBody(BaseModel):
+    behavior: str
 
 
 def _require_runtime() -> DesktopRuntime:
@@ -60,3 +69,34 @@ def runtime_command(body: RuntimeCommandBody) -> dict[str, Any]:
 @router.get("/state")
 def runtime_state() -> dict[str, Any]:
     return _require_runtime().state()
+
+
+@router.post("/close-behavior")
+def save_close_behavior(body: CloseBehaviorBody):
+    """记住关窗偏好；只写 ``desktop.close_behavior``，不动其他配置段。
+
+    偏好本身不依赖桌面运行时，服务尚未注入时也允许保存；非法值或写盘失败
+    返回稳定的 ``{ok:false, code, error}``，前端不会误以为已经记住。
+    """
+    from src import config
+
+    behavior = str(body.behavior or "").strip().lower()
+    if behavior not in CLOSE_BEHAVIORS:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "ok": False,
+                "code": "INVALID_BEHAVIOR",
+                "error": "behavior 只允许 ask / tray / quit",
+            },
+        )
+    if not config.save_close_behavior(behavior):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "ok": False,
+                "code": "SAVE_FAILED",
+                "error": "关窗偏好没能写入配置",
+            },
+        )
+    return {"ok": True, "behavior": behavior}

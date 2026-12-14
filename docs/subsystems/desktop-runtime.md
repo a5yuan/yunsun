@@ -8,10 +8,13 @@
 - `src/storage/migrations/0011_runtime.sql`：`runtime_runs` 表与
   `runtime_single_live` 部分唯一索引（编号锁定 0011）。
 - `server/routes_runtime.py`：`POST /api/runtime/command`、
-  `GET /api/runtime/state`。`server/app.py` 只做 `include_router`，运行实例由
-  `run_gui.py` 通过 `set_desktop_runtime` 注入。
+  `GET /api/runtime/state`、`POST /api/runtime/close-behavior`。
+  `server/app.py` 只做 `include_router`，运行实例由 `run_gui.py` 通过
+  `set_desktop_runtime` 注入。
 - `run_gui.py`：启动时 `start()` → `activate()`；关窗按 `close_behavior`
-  （`ask` / `tray` / `quit`）走；托盘菜单与 tooltip 的接线。
+  （`ask` / `tray` / `quit`）走；网页桥可用时把三选交给
+  `window.__bossRequestClose()`，原生三选只做 JS 不可用时的兜底；
+  同时暴露 `window_action(action)` 与 `quit_app()`；托盘菜单与 tooltip 的接线。
 - `src/tray.py`：菜单「打开工作台 / 全部暂停（已暂停时→查看并恢复）/
   彻底退出」，tooltip 只放运行数与待确认数。
 - `src/config.py`：`load_close_behavior` / `save_close_behavior`，写
@@ -74,10 +77,37 @@ stopped ──► starting ──────────► active ────
 拒绝写入，避免冲掉其他段。托盘菜单的暂停项在已暂停时显示「查看并恢复」；
 tooltip 形如 `云隼 · 运行 1 · 待确认 2`，不含联系人、简历或邮件内容。
 
+### 关窗偏好接口与网页桥（YS-14 R2）
+
+```http
+POST /api/runtime/close-behavior
+Content-Type: application/json
+
+{"behavior": "tray"}
+```
+
+成功返回 `{ok: true, behavior: "tray"}`；非法值返回 400
+`{ok:false, code:"INVALID_BEHAVIOR"}`，写盘失败返回 500 `SAVE_FAILED`。
+端点只调 `src.config.save_close_behavior`，不依赖桌面运行实例是否已注入。
+
+关窗优先级：
+
+1. `close_behavior=tray/quit`：按偏好直接隐藏或退出，不再弹三选。
+2. `close_behavior=ask` 且网页桥可用：调用
+   `window.__bossRequestClose()` 并取消本次原生关闭，由 `CloseDialog.vue`
+   调 `POST /api/runtime/command` 完成 hide / quit。
+3. 网页桥不存在或调用抛错：回退 Windows 原生三选。
+
+网页侧可选调 `window.window_action("hide" | "quit")`：
+`hide` 只隐藏窗口，`quit` 走既定的 `_quit_app` 收尾流程。
+退出进度走完后，`App.vue` 调 `window.pywebview.api.quit_app()`，
+由 `_PickApi.quit_app` 触发同一条退出流程，避免「后端已停但窗口不关」。
+
 ## 验证
 
 - `tests/test_ys14_runtime.py`：迁移与唯一索引、hide/show 不重建调度器、
   quit 重放、STALE_RUN、托盘不可用/丢失、暂停与退出独立、第二实例只 show、
-  API 200/409/503、关窗偏好与 FakeTray 文案。
+  API 200/409/503、关窗偏好端点、FakeWindow 下的网页桥 / `window_action`
+  分支、FakeTray 文案。
 - 证据：`docs/evidence/ys-14-runtime.md`（状态机输出 + FakeTray 日志 +
   真实 uvicorn/curl）。

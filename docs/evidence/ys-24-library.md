@@ -150,3 +150,63 @@ python -m ruff check src/library_service.py src/history_migration.py \
 `LibraryService` 即可，复核列表仍按原路径工作。投影异常时按 YS-09 的规则从
 `job_occurrences.fields_json` 重建，不删除岗位或复核事实。迁移事务失败由
 `WorkspaceStore` 先备份再整体回滚（YS-08 已有覆盖）。
+
+## R2 HTTP 路由证据（2026-12-14，`legion/delta-r8`）
+
+隔离目录：`tempfile.mkdtemp(dir="D:/tmp", prefix="bh-delta-r8-evidence-")`；
+`BOSS_DATA_DIR` / `BOSS_APPDATA_DIR` 均指向该目录。假数据只有 4 个岗位
+（英文标题 / 公司，避免终端编码干扰），没有联系人、简历或真实凭据。
+
+### 迁移
+
+```text
+PREPARED {"state": "ready", "applied": [1, 2, 3, 4, 5, 8, 9, 10, 11, 12]}
+```
+
+### 列表与游标
+
+```text
+PAGE1 200 {"ok": true, "items": [
+  {"job_id": "job-ev-1", "platform": "boss", "title": "Python Backend Engineer",
+   "company": "Qingyu Tech", "updated_at": 1800000300, "submitted": true,
+   "drafted": false, "claim_state": null, "status": "submitted"},
+  {"job_id": "job-ev-3", "platform": "xhs", "title": "Python Backend Engineer",
+   "company": "Qingyu Tech", "updated_at": 1800000200, "submitted": false,
+   "drafted": false, "claim_state": "unknown", "status": "unknown"}
+ ], "total": 4,
+ "next_cursor": "eyJpZCI6ImpvYi1ldi0zIiwidXBkYXRlZF9hdCI6MTgwMDAwMDIwMH0"}
+
+PAGE2 200 {"ok": true, "items": [
+  {"job_id": "job-ev-2", "platform": "boss", "title": "Data Engineer",
+   "company": "Acme Data", "updated_at": 1800000200, "submitted": false,
+   "drafted": true, "claim_state": null, "status": "drafted"},
+  {"job_id": "job-ev-4", "platform": "boss", "title": "Operations",
+   "company": "", "updated_at": 1800000100, "submitted": false,
+   "drafted": false, "claim_state": null, "status": "new"}
+ ], "total": 4, "next_cursor": null}
+```
+
+同一 `updated_at` 按 `id DESC` 破平，两页合起来无重漏；请求里带
+`ignored=yes` 没有影响结果。`status=submitted` 只返回 1 条，
+`status=drafted` 只返回草稿 1 条，`unknown` 保留原 `claim_state`。
+
+### 错误与详情
+
+```text
+BAD_CURSOR 400 {"ok": false, "error": "cursor 不是有效的分页位置", "code": "BAD_CURSOR"}
+
+DETAIL 200 {"ok": true, "job": {
+  "title": "Python Backend Engineer", "company": "Qingyu Tech",
+  "salary": "20-30K", "collected_at": "2026-12-14 10:00",
+  "job_id": "job-ev-1", "platform": "boss", "source_id": "job-ev-1",
+  "updated_at": 1800000300, "snapshot_at": "2026-12-14 10:00",
+  "source": {"file": "output/boss/jobs_2026-12-14.json", "row_no": 0},
+  "submitted": true, "drafted": false, "claim_state": null, "status": "submitted"
+}}
+
+MISSING 404 {"ok": false, "error": "岗位不存在", "code": "NOT_FOUND"}
+```
+
+对应测试：`tests/test_ys24_library_api.py`（8 条）与
+`tests/test_ys24_migrations.py`（旧库追加 0011 / 0012）。全量回归
+`python scripts/run_tests.py`：1082 passed，15 skipped。

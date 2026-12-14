@@ -7,8 +7,8 @@
   `job_company_index` 与分页/详情查询索引。
 - `src/history_migration.py`：在 `stage` / `activate` 后重建公司投影。
 
-不负责：HTTP 路由（YS-24 R2）、前端岗位库页面（YS-24 R3）、岗位采集、AI 评分、
-投递动作、跨平台同名岗位自动合并。
+不负责：前端岗位库页面（YS-24 R3）、岗位采集、AI 评分、投递动作、
+跨平台同名岗位自动合并。HTTP 路由由 `server/routes_library.py` 薄包装。
 
 数据来源是 YS-09 的权威候选区：
 
@@ -84,6 +84,19 @@ LibraryService().detail(job_id)
 `INVALID_CURSOR`（400）、`NOT_FOUND`（404）、`DB_ERROR`（500）、
 `WORKSPACE_NOT_READY` / `DB_BUSY`（503）。
 
+HTTP 层（YS-24 R2，`server/routes_library.py`）只做参数解析和错误码映射：
+
+| 方法 | 路径 | 返回 |
+|---|---|---|
+| GET | `/api/library/jobs?q=&status=&platform=&limit=&cursor=` | `{ok, items, total, next_cursor}` |
+| GET | `/api/library/jobs/{job_id}` | `{ok, job}`（最小详情；无快照 404） |
+
+- `limit` 缺省 30，范围 1–100；非整数 / 越界返回 400 `BAD_LIMIT`。
+- 非法 `cursor` 返回 400 `BAD_CURSOR`，不静默回到第一页。
+- 未知查询参数忽略；`status=all` 与空值等价。
+- 过滤条件变化由调用方丢弃旧 `cursor`；服务端不推断旧过滤条件。
+- 失败响应沿用现有 API 约定：`{ok:false, code, error}`。
+
 ## 数据
 
 ```sql
@@ -107,7 +120,9 @@ CREATE INDEX idx_job_occurrences_job
 ## 依赖方向
 
 ```text
-server/app.py（R2 接）
+server/app.py
+    ↓ include_router
+server/routes_library.py（只做 HTTP 薄包装）
     ↓
 src/library_service.py
     ↓
@@ -126,9 +141,12 @@ src/storage/workspace_store.py  →  src/app_paths.py
 | 文件 | 作用 |
 |---|---|
 | `src/library_service.py` | `LibraryService.search/detail` |
+| `server/routes_library.py` | HTTP 参数校验、错误码映射与 `{ok,...}` 包装 |
 | `src/storage/migrations/0012_library.sql` | 公司投影、查询索引与启动回填 |
 | `src/history_migration.py` | stage / activate 后重建公司投影 |
 | `tests/test_ys24_library.py` | 游标、翻页、草稿/待核实、跨平台、详情、回填 |
+| `tests/test_ys24_library_api.py` | HTTP 翻页、过滤、草稿、空结果、BAD_CURSOR、详情 |
+| `tests/test_ys24_migrations.py` | 旧库 `[1..5,8,9,10]` 追加 0011 / 0012 |
 | `docs/evidence/ys-24-library.md` | 隔离假数据与查询输出 |
 
 ## 已知陷阱
