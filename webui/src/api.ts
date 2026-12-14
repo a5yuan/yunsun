@@ -1147,3 +1147,52 @@ export const controlApi = {
   resumeAll: () =>
     approvalFetch<ControlStateResponse>("/api/control/resume_all", approvalBody({})),
 };
+
+// ── 运行状态 / 关窗与退出（YS-14）────────────────────────────────────
+//
+// 契约只在 UI 侧按 ADR-0020 与 YS-14 定义：自带 run_id 与 event_seq，旧 run_id 一律
+// `409 STALE_RUN`。写 close_behavior 的端点契约里没写死，这里单独一个函数收口
+// （`setCloseBehavior`），后端落定后只改这一处 URL。
+export type RuntimePhase = "starting" | "active" | "stopping" | "stopped" | "interrupted";
+export type CloseBehavior = "ask" | "tray" | "quit";
+export type RuntimeWindowState = "visible" | "hidden";
+
+export interface RuntimeState {
+  ok: true;
+  run_id: string;
+  phase: RuntimePhase;
+  window: RuntimeWindowState;
+  paused: boolean;
+  /** 待确认（审批）数 */
+  pending: number;
+  event_seq: number;
+  /** 正在执行的步骤数；start / hide 之后才可能有值，缺了就说不知道 */
+  inflight?: number;
+  tray_available?: boolean;
+  close_behavior?: CloseBehavior;
+  /** UTC 整数秒：最后一次检查点写入时间 */
+  last_saved_at?: number | null;
+}
+
+export type RuntimeStateResponse = RuntimeState | ApprovalFailure;
+export type RuntimeCommandResponse = RuntimeState | ApprovalFailure;
+
+export const runtimeApi = {
+  /** 当前运行状态；关窗弹窗和设置页都读这一份。 */
+  state: () => approvalFetch<RuntimeStateResponse>("/api/runtime/state"),
+
+  /**
+   * hide / show / quit。`request_id` 由界面生成并复用：同一请求重放不重复触发
+   * 关闭流程（quit 只回当前进度）。`run_id` 是旧的就 409 STALE_RUN。
+   */
+  command: (body: {
+    request_id: string;
+    action: "hide" | "show" | "quit";
+    run_id: string;
+  }) => approvalFetch<RuntimeCommandResponse>("/api/runtime/command", approvalBody(body)),
+
+  /** 记住关窗行为；只允许在用户勾选「记住我的选择」并确认后调用。 */
+  setCloseBehavior: (behavior: CloseBehavior) =>
+    approvalFetch<RuntimeStateResponse>("/api/runtime/close-behavior", approvalBody({ behavior })),
+};
+

@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from "vue";
 import { useEngine } from "@/stores/engine";
 import { useTheme } from "@/ui/theme";
-import { api, type AiConfig } from "@/api";
+import { api, runtimeApi, type AiConfig, type RuntimeState } from "@/api";
 import { useNav } from "@/composables/useNav";
 import NavRail from "@/components/NavRail.vue";
 import OperationPage from "@/pages/OperationPage.vue";
@@ -20,6 +20,7 @@ import ConfigErrorBar from "@/components/ConfigErrorBar.vue";
 import ConnectionIndicator from "@/components/ConnectionIndicator.vue";
 import RiskNotice from "@/components/RiskNotice.vue";
 import UpdateNotice from "@/components/UpdateNotice.vue";
+import CloseDialog from "@/components/CloseDialog.vue";
 import yunsunIcon from "@/assets/yunsun-icon.png";
 
 const engine = useEngine();
@@ -90,6 +91,50 @@ function onTourTab(t: "logs" | "results") {
   setPage(t === "results" ? "jobs" : "operation");
 }
 
+// ── 关窗与退出（YS-14）──────────────────────────────────────────
+//
+// 窗口关闭不再由外壳直接决定：外壳（run_gui.py）只把「关窗请求」转给界面，
+// 界面弹三选，用户选完再把结果回给外壳。外壳目前仍走旧的「直接缩托盘」分支，
+// 接线属于 YS-14 另外一片（已记入 `docs/tickets/YS-14.md`）。
+//
+// 桥接入口有两个（外壳二选一即可）：
+//   1. `window.__bossRequestClose()`；
+//   2. `window.dispatchEvent(new Event('boss:close-requested'))`。
+const showCloseDialog = ref(false);
+const runtimeState = ref<RuntimeState | null>(null);
+
+async function refreshRuntimeState() {
+  try {
+    const reply = await runtimeApi.state();
+    runtimeState.value = reply && reply.ok === false ? null : (reply as RuntimeState);
+  } catch {
+    // 读不到就如实当「未知」，弹窗会明说数量未知，不把未知当成 0
+    runtimeState.value = null;
+  }
+}
+
+async function requestClose() {
+  await refreshRuntimeState();
+  showCloseDialog.value = true;
+}
+
+function onStayedInTray() {
+  showCloseDialog.value = false;
+  void refreshRuntimeState();
+}
+
+function onQuitDone() {
+  // 停止流程已走完，这时候才真的让外壳结束窗口
+  const bridge = (window as any).pywebview?.api;
+  if (typeof bridge?.quit_app === "function") void bridge.quit_app();
+}
+
+function onCloseCancelled() {
+  showCloseDialog.value = false;
+  // 取消不发任何请求：任务状态、页面和未提交输入都保持原样
+  void refreshRuntimeState();
+}
+
 onMounted(async () => {
   await engine.loadConfig();
   await engine.loadPlatforms();
@@ -101,10 +146,19 @@ onMounted(async () => {
     firstNotice.value = true;
   }
   window.addEventListener("keydown", onKeydown);
+  // 外壳请关窗时先问人（YS-14）；不接这个入口时行为与以前一致
+  window.addEventListener("boss:close-requested", onCloseRequested);
+  (window as any).__bossRequestClose = requestClose;
 });
+
+function onCloseRequested() {
+  void requestClose();
+}
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("boss:close-requested", onCloseRequested);
+  delete (window as any).__bossRequestClose;
 });
 </script>
 
@@ -233,6 +287,15 @@ onBeforeUnmount(() => {
     </main>
 
     <ActionDialog />
+    <!-- 关窗三选 + 退出进度（YS-14）；数据来自 runtimeApi，不在这里停进程 -->
+    <CloseDialog
+      v-model="showCloseDialog"
+      :state="runtimeState"
+      @stayed="onStayedInTray"
+      @quit-done="onQuitDone"
+      @cancelled="onCloseCancelled"
+      @stale="refreshRuntimeState"
+    />
     <!-- 保存成功后重拉来源：三层都没配 → 配上了，提示条自动消失 -->
     <FirstRunWizard
       v-if="showWizard"
