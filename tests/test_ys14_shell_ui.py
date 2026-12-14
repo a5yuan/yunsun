@@ -344,8 +344,10 @@ class TestCloseDialogUi(unittest.TestCase):
             page.wait_for_timeout(150)
             page.screenshot(path=str(SHOTS / 'ys-14-close-dialog.png'), full_page=False)
 
-        # 退出进度：stopping 文案 + 启动/重复退出禁用
-        with self.open_dialog(opts={'timeoutMs': 2000, 'pollMs': 50}) as page:
+        # 退出进度：stopping 文案 + 启动/重复退出禁用。
+        # 桩必须回 stopping，否则轮询会把阶段写回 active，截图自相矛盾。
+        stopping = dict(STATE, phase='stopping', inflight=1)
+        with self.open_dialog(state=stopping, opts={'timeoutMs': 2000, 'pollMs': 50}) as page:
             page.get_by_test_id('close-quit').click()
             page.wait_for_timeout(250)
             page.screenshot(path=str(SHOTS / 'ys-14-exit-progress.png'), full_page=False)
