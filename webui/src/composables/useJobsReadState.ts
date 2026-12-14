@@ -42,6 +42,11 @@ export interface JobsReadInput {
   phase?: "loading" | "ready" | "failed" | "offline";
   /** 当前任务是否卡在「等登录」 */
   loginWaiting?: boolean;
+  /**
+   * 全局 ActionDialog 是否正开着。弹窗是**唯一**动手的地方：它开着时，
+   * 岗位页提示条只解释现状，不再摆第二个同名按钮（R1 双层重复）。
+   */
+  dialogOpen?: boolean;
   /** 已读到的岗位条数（不是筛选后的） */
   jobCount: number;
   /** 通过筛选的条数 */
@@ -55,12 +60,16 @@ export interface JobsReadInput {
 /** 纯函数：输入页面已有状态，输出该显示哪一种提示。 */
 export function deriveJobsReadState(i: JobsReadInput): JobsReadState {
   if (i.loginWaiting) {
+    // 弹窗已经开着：页面这条只说明「哪一步停了、哪些内容还在」，
+    // 按钮只留弹窗那一份。两处同名按钮并存 = 用户不知道点哪个，
+    // 还会以为点了一次要再点一次（R1 遗留）。
     return {
       kind: "login",
       title: "当前平台还没登录，采集正在等待",
-      detail:
-        "请切到浏览器窗口完成登录，然后点「已登录，继续」。条件已经在这里，不用重新填写。",
-      action: { key: "login", label: "已登录，继续" },
+      detail: i.dialogOpen
+        ? "条件已经在这里，不用重新填写。登录窗口开着时，在提示弹窗里点「已登录，继续」即可；点完仍会在浏览器里等登录。"
+        : "请切到浏览器窗口完成登录，然后点「已登录，继续」。条件已经在这里，不用重新填写。",
+      action: i.dialogOpen ? null : { key: "login", label: "已登录，继续" },
       role: "alert",
       level: "warning",
     };

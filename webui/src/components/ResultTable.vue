@@ -368,6 +368,8 @@ const readState = computed(() =>
     phase: phase.value,
     loginWaiting:
       engine.pendingAction?.kind === "login" && !!engine.activeTask?.running,
+    // ActionDialog 只要 pendingAction 非空就是开着的（model-value 绑的是它）
+    dialogOpen: !!engine.pendingAction,
     jobCount: engine.jobs.length,
     filteredCount: filtered.value.length,
     hasActiveFilter: hasActiveFilter.value,
