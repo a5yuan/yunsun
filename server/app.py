@@ -45,6 +45,7 @@ from src.email.sender import load_history, record_sent, send_mail
 from src.goal_service import GoalError, GoalService
 from src.history_migration import HistoryError, HistoryMigration
 from src.occupancy import Occupancy
+from src.task_service import TaskError, TaskService
 from src.update import UpdateError, apply_update, check_latest, download
 
 from .session import session
@@ -2454,6 +2455,63 @@ def _run_update() -> None:
         _update_state.update(running=False, stage="error", error=str(exc))
         tracer.entry("app.py:_run_update", "自动更新失败",
                      {"error": str(exc)}, scope="error")
+
+
+# ── 任务服务（YS-11 A 切片：底座 / 检查点 / 暂停恢复）────────────────────
+# 任务与采集共用同一张平台占用表；这里只做读写，不启动任何执行器。
+# 外部动作审批（YS-12）、调度（YS-13）不在本段。
+_task_service = TaskService(occupancy=_occupancy)
+
+
+def _task_error_response(exc: TaskError) -> JSONResponse:
+    payload: dict = {"ok": False, "error": exc.message, "code": exc.code}
+    payload.update(exc.extra)
+    return JSONResponse(status_code=exc.status_code, content=payload)
+
+
+@app.get("/api/tasks")
+def api_list_tasks():
+    """列出未完成任务快照；重启后能看见，但不会自动继续。"""
+    try:
+        return {"ok": True, "tasks": _task_service.scan()}
+    except TaskError as exc:
+        return _task_error_response(exc)
+
+
+@app.get("/api/tasks/{task_id}")
+def api_get_task(task_id: str):
+    """单任务快照：已完成步骤、下一个步骤与最近保存时间。"""
+    try:
+        return {"ok": True, "task": _task_service.snapshot(task_id)}
+    except TaskError as exc:
+        return _task_error_response(exc)
+
+
+@app.post("/api/tasks")
+def api_create_task(body: dict):
+    """创建任务；同 id 同输入幂等返回，同 id 异输入返回 409。"""
+    try:
+        return {"ok": True, "task": _task_service.start(body)}
+    except TaskError as exc:
+        return _task_error_response(exc)
+
+
+@app.post("/api/tasks/{task_id}/pause")
+def api_pause_task(task_id: str, body: dict):
+    """暂停任务；服务确认暂停标记落盘后才返回。"""
+    try:
+        return {"ok": True, "task": _task_service.pause(task_id, body.get("rev"))}
+    except TaskError as exc:
+        return _task_error_response(exc)
+
+
+@app.post("/api/tasks/{task_id}/resume")
+def api_resume_task(task_id: str, body: dict):
+    """恢复已暂停任务；修订号不匹配返回 409，不自动继续。"""
+    try:
+        return {"ok": True, "task": _task_service.resume(task_id, body.get("rev"))}
+    except TaskError as exc:
+        return _task_error_response(exc)
 
 
 # 生产模式：托管前端构建产物（webui/dist 复制到 server/static）
