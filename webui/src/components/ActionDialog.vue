@@ -1,55 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { api } from "@/api";
+import { computed } from "vue";
 import { useEngine } from "@/stores/engine";
+import { useLoginContinue } from "@/composables/useLoginContinue";
 import { GlassDialog } from "@/ui";
 import GlassButton from "@/ui/components/button/GlassButton.vue";
 
 const engine = useEngine();
 
 const isLogin = computed(() => engine.pendingAction?.kind === "login");
-const checking = ref(false);
-const hint = ref("");
-watch(() => engine.pendingAction, () => { hint.value = ""; });
-
-async function continueLogin() {
-  const task = engine.activeTask;
-  const action = task?.pendingAction;
-  if (!task || action?.kind !== "login" || checking.value) return;
-  const current = () => engine.activeTask === task && task.pendingAction === action &&
-    task.running && !task.stopping && !["done", "error", "stopped"].includes(task.state);
-  if (!current()) return;
-  checking.value = true;
-  hint.value = "正在核对任务状态…";
-  try {
-    for (const afterAck of [false, true]) {
-      const status = await api.getStatus(task.taskId);
-      if (!current()) return;
-      if (status.task_id && status.task_id !== task.taskId) throw new Error("任务不匹配");
-      if (["done", "stopped", "error", "idle"].includes(status.state)) {
-        task.pendingAction = null;
-        task.running = false;
-        return;
-      }
-      if (status.pending_action?.kind !== "login") {
-        if (status.pending_action) throw new Error("待办已变更");
-        task.pendingAction = null;
-        if (status.state === "running") task.state = "running";
-        return;
-      }
-      if (afterAck) {
-        hint.value = "任务仍在等待。请在浏览器确认登录后再继续。";
-        return;
-      }
-      if (!status.running || !(await api.ack("", task.taskId)).ok) throw new Error("未确认");
-      if (!current()) return;
-    }
-  } catch {
-    if (current()) hint.value = "未能确认任务状态，条件仍在。请重试。";
-  } finally {
-    checking.value = false;
-  }
-}
+// 「已登录，继续」的核对流程和岗位页提示条共用一份（YS-04）
+const { checking, hint, continueLogin } = useLoginContinue();
 
 const meta = computed(() => {
   const kind = engine.pendingAction?.kind || "confirm";

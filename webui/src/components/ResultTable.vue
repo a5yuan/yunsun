@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch, type Ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useNav } from "@/composables/useNav";
 import { useEngine } from "@/stores/engine";
+import { deriveJobsReadState, type JobsReadActionKey } from "@/composables/useJobsReadState";
+import { useLoginContinue } from "@/composables/useLoginContinue";
+import JobsStateNotice from "@/components/JobsStateNotice.vue";
 import { GlassSelect, GlassTag } from "@/ui";
 import type { Job } from "@/api";
 import { tracer } from "@/utils/tracer";
@@ -86,6 +89,9 @@ const phase = computed(() => engine.resultRead?.phase);
 const loading = computed(() => phase.value === "loading");
 const failed = computed(() => phase.value === "failed" || phase.value === "offline");
 
+// 「已登录，继续」和 ActionDialog 共用同一份逻辑：回执不等于登录成功
+const { checking: loginChecking, hint: loginHint, continueLogin } = useLoginContinue();
+
 watch(
   [() => engine.params.site, () => engine.activeTask?.taskId],
   ([site, taskId]) => {
@@ -95,8 +101,11 @@ watch(
   { immediate: true },
 );
 
+// 重试只重复失败的那一次读取：platform / 选中的文件都沿用上次，
+// 关键词、薪资、chip 全在组件状态里，这里一个都不碰（YS-04 要求）。
 function retryRead() {
-  if (failed.value) void engine.loadResults(engine.params.site, engine.resultRead?.date);
+  if (loading.value) return;
+  void engine.loadResults(engine.params.site, engine.resultRead?.date);
 }
 
 // 显示层薪资过滤：纯展示，无法解析的薪资不会被滤掉
@@ -338,7 +347,8 @@ function exportCsv() {
 const hasActiveFilter = computed(() =>
   !!keyword.value.trim() ||
   salaryMin.value != null || salaryMax.value != null ||
-  skillFilter.value.length || welfareFilter.value.length || tagFilter.value.length
+  skillFilter.value.length > 0 || welfareFilter.value.length > 0 ||
+  tagFilter.value.length > 0
 );
 
 function clearFilters() {
@@ -348,6 +358,28 @@ function clearFilters() {
   skillFilter.value = [];
   welfareFilter.value = [];
   tagFilter.value = [];
+}
+
+// ============================================================================
+// 三态（YS-04）：读失败 / 真空列表 / 未登录，互斥
+// ============================================================================
+const readState = computed(() =>
+  deriveJobsReadState({
+    phase: phase.value,
+    loginWaiting:
+      engine.pendingAction?.kind === "login" && !!engine.activeTask?.running,
+    jobCount: engine.jobs.length,
+    filteredCount: filtered.value.length,
+    hasActiveFilter: hasActiveFilter.value,
+    hasFile: !!engine.currentFile || engine.resultFiles.length > 0,
+  })
+);
+
+function onStateAction(key: JobsReadActionKey) {
+  if (key === "retry") retryRead();
+  else if (key === "clear-filters") clearFilters();
+  else if (key === "collect") setPage("operation");
+  else if (key === "login") void continueLogin();
 }
 
 // ============================================================================
@@ -388,19 +420,25 @@ function toggleChip(arr: string[], v: string) {
     id="result-table-panel"
     class="card flex flex-col min-h-0 flex-1 overflow-hidden"
   >
-    <div v-if="loading || failed" role="status" class="flex flex-wrap gap-3 items-center px-4 py-3 text-sm bg-[#edfbf5] text-[#174e40]">
-      <strong v-if="engine.jobs.length">上次结果</strong>
-      <span v-if="loading">正在读取岗位</span>
-      <template v-else>
-        <span>{{ phase === 'offline' ? '连接中断，本次未能刷新。检查网络后重试' : '读取失败，请重新读取。' }} 求职条件未变。</span>
-      </template>
-      <button class="underline" :disabled="loading" @click="retryRead">重新读取</button>
+    <!-- 三态提示区（YS-04）：登录等待 / 正在读取 / 读取失败 / 各空态，只出现一个 -->
+    <div v-if="readState.kind !== 'ready'" class="px-4 pt-3">
+      <JobsStateNotice
+        :state="readState"
+        :busy="loading || loginChecking"
+        @action="onStateAction"
+      >
+        <p v-if="readState.kind === 'login' && loginHint" role="status" class="mt-1 text-xs">{{ loginHint }}</p>
+      </JobsStateNotice>
     </div>
     <!-- ============================== 顶部工具栏 ============================== -->
     <div class="flex flex-wrap items-center gap-3 px-4 py-2.5 border-b border-bg-border">
       <span class="text-sm font-semibold text-fg">岗位列表</span>
-      <span class="text-[11px] text-fg-subtle">
+      <span v-if="engine.jobs.length" class="text-[11px] text-fg-subtle">
         {{ filtered.length }} / {{ engine.jobs.length }} 条
+      </span>
+      <!-- 刷新时保留旧列表，但要说清那是上次的 -->
+      <span v-if="engine.jobs.length && (loading || failed)" class="text-[11px] text-fg-subtle">
+        下面是上次结果
       </span>
 
       <div v-if="engine.resultFiles.length" class="w-52">
@@ -435,8 +473,9 @@ function toggleChip(arr: string[], v: string) {
         class="input !w-56 !py-1.5 text-xs"
       />
 
+      <!-- 筛没了的时候「清除筛选」交给提示条，避免两个一模一样按钮并排 -->
       <button
-        v-if="hasActiveFilter"
+        v-if="hasActiveFilter && readState.kind !== 'filtered-out'"
         class="btn-ghost !py-1.5 text-xs"
         @click="clearFilters"
       >清除筛选</button>
@@ -525,8 +564,9 @@ function toggleChip(arr: string[], v: string) {
       </div>
     </transition>
 
-    <!-- 表体自己是滚动容器：横滚 + 竖滚都在这里，表头 sticky 留住 -->
-    <div class="flex-1 min-h-0 overflow-auto">
+    <!-- 表体自己是滚动容器：横滚 + 竖滚都在这里，表头 sticky 留住。
+         没数据又没读成功时不摆一张空表头，让提示条自己说清楚。 -->
+    <div v-if="engine.jobs.length || readState.kind === 'ready'" class="flex-1 min-h-0 overflow-auto">
       <table class="w-full text-sm border-collapse" style="table-layout: fixed;">
         <colgroup>
           <col
@@ -609,22 +649,7 @@ function toggleChip(arr: string[], v: string) {
               </template>
             </td>
           </tr>
-          <tr v-if="phase === 'ready' && !sortedFiltered.length">
-            <td
-              :colspan="visibleColumnList.length"
-              class="px-4 py-10 text-center text-fg-subtle"
-            >
-              <template v-if="engine.jobs.length && hasActiveFilter">
-                当前筛选条件下没有匹配的岗位。
-                <button class="btn-ghost" @click="clearFilters">清除筛选</button>
-              </template>
-              <template v-else-if="!engine.currentFile && !engine.resultFiles.length">
-                这个平台还没有岗位
-                <button class="btn-ghost" @click="setPage('operation')">去找岗位</button>
-              </template>
-              <template v-else>当前文件没有可显示的岗位，请检查文件或切换记录。</template>
-            </td>
-          </tr>
+          <!-- 空列表的文案只由上面的提示条负责：读失败时这里不能出一句「暂无岗位」 -->
         </tbody>
       </table>
     </div>
