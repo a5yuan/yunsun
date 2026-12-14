@@ -86,7 +86,7 @@ class TestResultTableWiring(unittest.TestCase):
         source = _read(RESULT_TABLE)
         self.assertRegex(
             source,
-            r"watch\s*\(\s*\(\s*\)\s*=>\s*engine\.params\.site",
+            r"watch\s*\(\s*(?:\[\s*)?\(\s*\)\s*=>\s*engine\.params\.site\b",
             "缺少 engine.params.site 的 watch",
         )
 

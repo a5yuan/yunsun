@@ -3,18 +3,25 @@ import os
 from pathlib import Path
 import subprocess
 
-import pytest
+from contextlib import ExitStack, contextmanager
+from tempfile import TemporaryDirectory
+import unittest
 
-playwright = pytest.importorskip('playwright.sync_api')
+try:
+    from playwright import sync_api as playwright
+except ModuleNotFoundError as exc:
+    if exc.name != 'playwright':
+        raise
+    playwright = None
+
 WEBUI = Path(__file__).resolve().parents[1] / 'webui'
 
 
-@pytest.fixture(scope='module')
-def bundle(tmp_path_factory):
-    root = tmp_path_factory.mktemp('ys03')
+@contextmanager
+def bundle(root):
     env = dict(os.environ, BOSS_DATA_DIR=str(root / 'data'), BOSS_APPDATA_DIR=str(root / 'app'))
     if not (WEBUI / 'node_modules/vite').exists():
-        pytest.skip('requires webui dependencies')
+        raise unittest.SkipTest('requires webui dependencies')
     result = subprocess.run(['node', '--input-type=module', '-e', '''
         import { build } from 'vite';
         const [result] = await build({
@@ -39,13 +46,13 @@ def bundle(tmp_path_factory):
     '''], cwd=WEBUI, env=env, check=True, stdout=subprocess.PIPE)
     with playwright.sync_playwright() as pw:
         if not Path(pw.chromium.executable_path).exists():
-            pytest.skip('requires Playwright Chromium')
+            raise unittest.SkipTest('requires Playwright Chromium')
         with pw.chromium.launch(env=env) as browser:
             yield browser, result.stdout.decode()
 
 
-@pytest.fixture
-def page(bundle):
+@contextmanager
+def offline_page(bundle):
     browser, code = bundle
     with browser.new_context(offline=True) as context:
         page = context.new_page()
@@ -64,7 +71,25 @@ def page(bundle):
         yield page
 
 
-def test_failed_read_keeps_draft_without_writing(page):
+@unittest.skipIf(playwright is None, 'requires Playwright')
+class TestYS03Offline(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        root = stack.enter_context(TemporaryDirectory())
+        cls.bundle = stack.enter_context(bundle(Path(root)))
+
+    def test_failed_read_keeps_draft_without_writing(self):
+        with offline_page(self.bundle) as page:
+            check_failed_read(page)
+
+    def test_retry_same_site_refreshes_wizard(self):
+        with offline_page(self.bundle) as page:
+            check_retry(page)
+
+
+def check_failed_read(page):
     page.clock.install()
     page.evaluate('''async () => {
       const { api, engine } = ys03;
@@ -87,7 +112,7 @@ def test_failed_read_keeps_draft_without_writing(page):
     assert params['degrees'] == ['本科']
 
 
-def test_retry_same_site_refreshes_wizard(page):
+def check_retry(page):
     page.evaluate('''async () => {
       const { api, engine } = ys03;
       api.getStartParams = async () => ({ query: '旧岗位', keyword_search: false });
