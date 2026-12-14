@@ -43,9 +43,8 @@ from src.email.guard import check_send
 from src.email.routing import draft_for_job
 from src.email.sender import load_history, record_sent, send_mail
 from src.goal_service import GoalError, GoalService
-from src.update import UpdateError, apply_update, check_latest, download
-
 from src.occupancy import Occupancy
+from src.update import UpdateError, apply_update, check_latest, download
 
 from .session import session
 from .tracer import tracer
