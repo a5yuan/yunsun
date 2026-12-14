@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useNav } from "@/composables/useNav";
 import { useEngine } from "@/stores/engine";
 import { deriveJobsReadState, type JobsReadActionKey } from "@/composables/useJobsReadState";
 import { useLoginContinue } from "@/composables/useLoginContinue";
 import JobsStateNotice from "@/components/JobsStateNotice.vue";
+import JobDetailDrawer from "@/components/JobDetailDrawer.vue";
 import { GlassSelect, GlassTag } from "@/ui";
 import type { Job } from "@/api";
 import { tracer } from "@/utils/tracer";
@@ -84,7 +85,95 @@ const welfareFilter = ref<string[]>([]);
 const tagFilter = ref<string[]>([]);
 const selected = ref<Job | null>(null);
 
-const { setPage } = useNav();
+/** 勾选是独立于「选中行」的多选：点勾选框不改详情，点行不改勾选（YS-26）。 */
+const checkedKeys = ref<string[]>([]);
+
+/** 岗位在该平台的稳定 ID：勾选 / 选中 / 迟到响应都按它对齐。 */
+function jobKeyOf(j: Job): string {
+  const any = j as Record<string, unknown>;
+  for (const k of ["security_id", "encrypt_job_id", "job_id", "id"]) {
+    const v = any[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return [j.title, j.company, j.salary].map((x) => String(x ?? "")).join("|");
+}
+
+function selectJob(j: Job) {
+  selected.value = j;
+}
+
+function isChecked(j: Job) {
+  return checkedKeys.value.includes(jobKeyOf(j));
+}
+
+function toggleCheck(j: Job) {
+  const k = jobKeyOf(j);
+  const i = checkedKeys.value.indexOf(k);
+  if (i >= 0) checkedKeys.value.splice(i, 1);
+  else checkedKeys.value.push(k);
+}
+
+function clearChecked() {
+  checkedKeys.value = [];
+}
+
+/**
+ * 宽屏（≥1100px）左列表右详情；窄屏退回浮层抽屉。
+ * 只换外壳，**不重挂列表** —— 否则滚动位置和勾选会跟着丢。
+ */
+const widescreen = ref(false);
+function syncWide() {
+  widescreen.value = typeof window !== "undefined" && window.innerWidth >= 1100;
+}
+onMounted(() => {
+  syncWide();
+  window.addEventListener("resize", syncWide);
+});
+onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
+
+/** 选中行已不在最新一次读取里（刷新换了一份数据）：详情还在，但要标明。 */
+const selectedStale = computed(() => {
+  if (!selected.value) return false;
+  if (engine.resultRead?.phase !== "ready") return false;
+  const k = jobKeyOf(selected.value);
+  return !engine.jobs.some((j) => jobKeyOf(j) === k);
+});
+
+const { setPage, activePage } = useNav();
+
+// ============================================================================
+// 滚动位置：切页回来要回到原处（YS-26「返回恢复关键词、页码、滚动和勾选」）
+//
+// 页面本身用 v-show 保活，关键词 / 勾选 / 选中行都在组件 ref 里不会丢；
+// 但 `display:none` 会把滚动容器的 scrollTop 归零，所以得自己存一份。
+// 不新造全局状态：位置就是本组件的一个 ref，切页时用现有 useNav 的 activePage 判断。
+// ============================================================================
+const tableScroll = ref<HTMLElement | null>(null);
+const savedScrollTop = ref(0);
+
+function onTableScroll() {
+  const el = tableScroll.value;
+  // 切页时 display:none 会把 scrollTop 归零（浏览器行为）：那不是用户滚的，别覆盖
+  if (!el || el.offsetParent === null) return;
+  savedScrollTop.value = el.scrollTop;
+}
+
+function restoreScroll() {
+  nextTick(() => {
+    if (tableScroll.value) tableScroll.value.scrollTop = savedScrollTop.value;
+  });
+}
+
+// 离开时不写：滚动条已经由 onTableScroll 记着，隐藏后的 0 不算数
+watch(activePage, (page) => {
+  if (page === "jobs") restoreScroll();
+}, { flush: "post" });
+
+// 列表被三态切换重挂（读失败 → 重新读取成功）后也要回到原处
+watch(tableScroll, (el) => {
+  if (el) restoreScroll();
+}, { flush: "post" });
+
 const phase = computed(() => engine.resultRead?.phase);
 const loading = computed(() => phase.value === "loading");
 const failed = computed(() => phase.value === "failed" || phase.value === "offline");
@@ -290,6 +379,24 @@ const sortedFiltered = computed(() => {
 });
 
 // ============================================================================
+// 勾选（只改多选，不碰 detail 选中行）
+// ============================================================================
+const allChecked = computed(
+  () => sortedFiltered.value.length > 0 && sortedFiltered.value.every((j) => isChecked(j)),
+);
+
+function toggleAll() {
+  const rows = sortedFiltered.value;
+  if (allChecked.value) {
+    checkedKeys.value = checkedKeys.value.filter((k) => !rows.some((j) => jobKeyOf(j) === k));
+    return;
+  }
+  const next = new Set(checkedKeys.value);
+  rows.forEach((j) => next.add(jobKeyOf(j)));
+  checkedKeys.value = Array.from(next);
+}
+
+// ============================================================================
 // CSV 导出（按当前可见列导出，列宽与列顺序与表头一致）
 // ============================================================================
 function exportCsv() {
@@ -438,6 +545,17 @@ function toggleChip(arr: string[], v: string) {
       <span v-if="engine.jobs.length" class="text-[11px] text-fg-subtle">
         {{ filtered.length }} / {{ engine.jobs.length }} 条
       </span>
+      <!-- 勾选是独立多选：和上面“选中行”不是一件事 -->
+      <span
+        v-if="checkedKeys.length"
+        data-testid="jobs-checked-count"
+        class="text-[11px] text-fg-subtle"
+      >已勾选 {{ checkedKeys.length }} 条</span>
+      <button
+        v-if="checkedKeys.length"
+        class="btn-ghost !py-1.5 text-xs"
+        @click="clearChecked"
+      >清除勾选</button>
       <!-- 刷新时保留旧列表，但要说清那是上次的 -->
       <span v-if="engine.jobs.length && (loading || failed)" class="text-[11px] text-fg-subtle">
         下面是上次结果
@@ -567,171 +685,159 @@ function toggleChip(arr: string[], v: string) {
     </transition>
 
     <!-- 表体自己是滚动容器：横滚 + 竖滚都在这里，表头 sticky 留住。
-         没数据又没读成功时不摆一张空表头，让提示条自己说清楚。 -->
-    <div v-if="engine.jobs.length || readState.kind === 'ready'" class="flex-1 min-h-0 overflow-auto">
-      <table class="w-full text-sm border-collapse" style="table-layout: fixed;">
-        <colgroup>
-          <col
-            v-for="c in visibleColumnList"
-            :key="'cg-' + c.key"
-            :style="{ width: colWidths[c.key] + 'px' }"
-          />
-        </colgroup>
-        <thead class="bg-bg-panel sticky top-0 z-10">
-          <tr class="text-left text-xs text-fg-subtle border-b border-bg-border">
-            <th
+         没数据又没读成功时不摆一张空表头，让提示条自己说清楚。
+         宽屏（≥1100px）左列表右详情；窄屏退回浮层抽屉（见下面的 JobDetailDrawer）。 -->
+    <div class="flex-1 min-h-0 flex">
+      <div
+        v-if="engine.jobs.length || readState.kind === 'ready'"
+        ref="tableScroll"
+        data-testid="jobs-table-scroll"
+        class="flex-1 min-w-0 min-h-0 overflow-auto"
+        @scroll="onTableScroll"
+      >
+        <table class="w-full text-sm border-collapse" style="table-layout: fixed;">
+          <colgroup>
+            <col style="width: 36px;" />
+            <col
               v-for="c in visibleColumnList"
-              :key="'th-' + c.key"
-              :data-col="c.key"
-              class="relative px-3 py-2.5 font-medium select-none"
-              :class="[
-                c.align === 'right' ? 'text-right' : c.align === 'center' ? 'text-center' : 'text-left',
-                c.sortKey ? 'cursor-pointer hover:text-fg' : ''
-              ]"
-              @click="clickHeader(c)"
-            >
-              <span class="inline-flex items-center gap-1">
-                <span>{{ c.title }}</span>
-                <span v-if="sortKey === c.key" class="text-fg">
-                  {{ sortDir === 'asc' ? '↑' : '↓' }}
+              :key="'cg-' + c.key"
+              :style="{ width: colWidths[c.key] + 'px' }"
+            />
+          </colgroup>
+          <thead class="bg-bg-panel sticky top-0 z-10">
+            <tr class="text-left text-xs text-fg-subtle border-b border-bg-border">
+              <!-- 勾选列：只改多选，不触发选中行 -->
+              <th class="px-2 py-2.5 select-none">
+                <input
+                  type="checkbox"
+                  class="gcheck-native"
+                  data-testid="jobs-check-all"
+                  aria-label="全选当前筛选结果"
+                  :checked="allChecked"
+                  :disabled="!sortedFiltered.length"
+                  @change="toggleAll"
+                />
+              </th>
+              <th
+                v-for="c in visibleColumnList"
+                :key="'th-' + c.key"
+                :data-col="c.key"
+                class="relative px-3 py-2.5 font-medium select-none"
+                :class="[
+                  c.align === 'right' ? 'text-right' : c.align === 'center' ? 'text-center' : 'text-left',
+                  c.sortKey ? 'cursor-pointer hover:text-fg' : ''
+                ]"
+                @click="clickHeader(c)"
+              >
+                <span class="inline-flex items-center gap-1">
+                  <span>{{ c.title }}</span>
+                  <span v-if="sortKey === c.key" class="text-fg">
+                    {{ sortDir === 'asc' ? '↑' : '↓' }}
+                  </span>
                 </span>
-              </span>
-              <!-- 拖拽手柄 -->
-              <span
-                class="resize-handle"
-                @mousedown="(e) => onResizeStart(e, c.key as string)"
-                @click.stop
-                :title="`拖动调整「${c.title}」宽度`"
-              ></span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="(j, i) in sortedFiltered"
-            :key="(j.collected_at || '') + '-' + i"
-            class="row-job border-b border-bg-border hover:bg-bg-raised cursor-pointer transition-colors"
-            @click="selected = j"
-          >
-            <td
-              v-for="c in visibleColumnList"
-              :key="'td-' + c.key + '-' + i"
-              :data-col="c.key"
-              class="px-3 py-2.5"
-              :class="c.align === 'right' ? 'text-right' : c.align === 'center' ? 'text-center' : ''"
-            >
-              <!-- 文本列 -->
-              <template v-if="!c.render">
-                <span class="text-fg font-medium truncate-cell">{{ (j as any)[c.key] || '-' }}</span>
-              </template>
-              <!-- 复合列（数组 → tags） -->
-              <template v-else-if="c.key === 'skills' || c.key === 'welfare' || c.key === 'tags'">
+                <!-- 拖拽手柄 -->
                 <span
-                  v-if="!(c.render(j) as string[]).length"
-                  class="text-fg-subtle"
-                >-</span>
-                <span v-else class="flex flex-wrap gap-1">
-                  <GlassTag
-                    v-for="t in (c.render(j) as string[])"
-                    :key="t"
-                    :variant="
-                      c.key === 'skills' ? 'brand' :
-                      c.key === 'welfare' ? 'success' : 'default'
-                    "
-                  >{{ t }}</GlassTag>
-                </span>
-              </template>
-              <!-- 数值列：薪资高亮 -->
-              <template v-else-if="c.key === 'salary'">
-                <span class="text-fg whitespace-nowrap font-medium">{{ j.salary || '-' }}</span>
-              </template>
-              <!-- 其他自定义 render 退化为字符串 -->
-              <template v-else>
-                <span class="text-fg-muted truncate-cell">{{ c.render(j) }}</span>
-              </template>
-            </td>
-          </tr>
-          <!-- 空列表的文案只由上面的提示条负责：读失败时这里不能出一句「暂无岗位」 -->
-        </tbody>
-      </table>
+                  class="resize-handle"
+                  @mousedown="(e) => onResizeStart(e, c.key as string)"
+                  @click.stop
+                  :title="`拖动调整「${c.title}」宽度`"
+                ></span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="(j, i) in sortedFiltered"
+              :key="(j.collected_at || '') + '-' + i"
+              class="row-job border-b border-bg-border hover:bg-bg-raised cursor-pointer transition-colors"
+              :class="{
+                'is-selected': selected && jobKeyOf(selected) === jobKeyOf(j),
+                'is-checked': isChecked(j),
+              }"
+              :data-job-key="jobKeyOf(j)"
+              @click="selectJob(j)"
+            >
+              <td class="px-2 py-2.5" @click.stop>
+                <input
+                  type="checkbox"
+                  class="gcheck-native row-check"
+                  :aria-label="`勾选 ${j.title || '这条岗位'}`"
+                  :checked="isChecked(j)"
+                  @change="toggleCheck(j)"
+                />
+              </td>
+              <td
+                v-for="c in visibleColumnList"
+                :key="'td-' + c.key + '-' + i"
+                :data-col="c.key"
+                class="px-3 py-2.5"
+                :class="c.align === 'right' ? 'text-right' : c.align === 'center' ? 'text-center' : ''"
+              >
+                <!-- 文本列 -->
+                <template v-if="!c.render">
+                  <span class="text-fg font-medium truncate-cell">{{ (j as any)[c.key] || '-' }}</span>
+                </template>
+                <!-- 复合列（数组 → tags） -->
+                <template v-else-if="c.key === 'skills' || c.key === 'welfare' || c.key === 'tags'">
+                  <span
+                    v-if="!(c.render(j) as string[]).length"
+                    class="text-fg-subtle"
+                  >-</span>
+                  <span v-else class="flex flex-wrap gap-1">
+                    <GlassTag
+                      v-for="t in (c.render(j) as string[])"
+                      :key="t"
+                      :variant="
+                        c.key === 'skills' ? 'brand' :
+                        c.key === 'welfare' ? 'success' : 'default'
+                      "
+                    >{{ t }}</GlassTag>
+                  </span>
+                </template>
+                <!-- 数值列：薪资高亮 -->
+                <template v-else-if="c.key === 'salary'">
+                  <span class="text-fg whitespace-nowrap font-medium">{{ j.salary || '-' }}</span>
+                </template>
+                <!-- 其他自定义 render 退化为字符串 -->
+                <template v-else>
+                  <span class="text-fg-muted truncate-cell">{{ c.render(j) }}</span>
+                </template>
+              </td>
+            </tr>
+            <!-- 空列表的文案只由上面的提示条负责：读失败时这里不能出一句「暂无岗位」 -->
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 宽屏右栏：选中行只读本地快照，一个请求都不发 -->
+      <JobDetailDrawer
+        v-if="widescreen"
+        mode="split"
+        :job="selected"
+        :platform="engine.params.site"
+        :stale="selectedStale"
+        @close="selected = null"
+      />
+      <aside
+        v-if="widescreen && !selected"
+        data-testid="job-detail-empty"
+        class="w-[380px] shrink-0 border-l border-bg-border bg-bg-panel px-4 py-3 text-xs text-fg-subtle"
+      >点左侧一行查看详情</aside>
     </div>
 
-    <!-- ============================== 详情抽屉 ============================== -->
-    <transition name="slide">
-      <div
-        v-if="selected"
-        class="fixed inset-0 z-40 flex justify-end bg-black/50"
-        @click.self="selected = null"
-      >
-        <div class="w-[520px] max-w-full h-full bg-bg-panel border-l border-bg-border p-6 overflow-y-auto animate-fade-in">
-          <div class="flex items-start justify-between">
-            <div>
-              <h3 class="text-lg font-semibold text-fg">{{ selected.title }}</h3>
-              <p class="text-fg mt-1 font-medium">{{ selected.salary }}</p>
-            </div>
-            <button class="btn-ghost !p-2" @click="selected = null">✕</button>
-          </div>
-          <div class="mt-4 space-y-2 text-sm text-fg-muted">
-            <p>
-              <span class="text-fg-subtle">公司：</span>
-              {{ selected.company }} ({{ selected.company_stage }} · {{ selected.company_scale }})
-            </p>
-            <p>
-              <span class="text-fg-subtle">城市：</span>
-              {{ selected.location }} · {{ selected.address }}
-            </p>
-            <p>
-              <span class="text-fg-subtle">要求：</span>
-              {{ selected.experience }} / {{ selected.degree }}
-            </p>
-            <p><span class="text-fg-subtle">行业：</span>{{ selected.industry }}</p>
-            <p>
-              <span class="text-fg-subtle">招聘者：</span>
-              {{ selected.boss_name }} - {{ selected.boss_title }} ({{ selected.boss_active }})
-            </p>
-            <p v-if="selected.skills?.length">
-              <span class="text-fg-subtle">技能：</span>
-              <GlassTag
-                v-for="s in selected.skills" :key="s"
-                variant="brand" class="mr-1 mb-1"
-              >{{ s }}</GlassTag>
-            </p>
-            <p v-if="selected.welfare?.length">
-              <span class="text-fg-subtle">福利：</span>
-              <GlassTag
-                v-for="s in selected.welfare" :key="s"
-                variant="success" class="mr-1 mb-1"
-              >{{ s }}</GlassTag>
-            </p>
-            <p v-if="selected.job_labels?.length">
-              <span class="text-fg-subtle">标签：</span>
-              <GlassTag
-                v-for="s in selected.job_labels" :key="s"
-                class="mr-1 mb-1"
-              >{{ s }}</GlassTag>
-            </p>
-          </div>
-          <div v-if="selected.jd" class="mt-5">
-            <h4 class="text-sm font-semibold text-fg mb-2">职位描述</h4>
-            <pre class="text-xs text-fg-muted whitespace-pre-wrap font-sans leading-relaxed bg-bg-raised rounded-xl p-3">{{ selected.jd }}</pre>
-          </div>
-        </div>
-      </div>
-    </transition>
+    <!-- 窄屏：浮层抽屉（可关，返回后列表状态不动） -->
+    <JobDetailDrawer
+      v-if="!widescreen"
+      mode="drawer"
+      :job="selected"
+      :platform="engine.params.site"
+      :stale="selectedStale"
+      @close="selected = null"
+    />
   </div>
 </template>
 
 <style scoped>
-/* 抽屉滑入 */
-.slide-enter-active,
-.slide-leave-active {
-  transition: opacity 0.2s ease;
-}
-.slide-enter-from,
-.slide-leave-to {
-  opacity: 0;
-}
-
 /* 列设置面板下拉 */
 .slide-down-enter-active,
 .slide-down-leave-active {
@@ -777,6 +883,15 @@ function toggleChip(arr: string[], v: string) {
 /* 行 hover 反馈平滑 */
 .row-job {
   transition: background-color 0.12s ease;
+}
+
+/* 勾选 ≠ 选中：勾选是批量多选，选中是右侧详情在看哪一条 */
+.row-job.is-checked {
+  background: var(--bg-raised);
+}
+.row-job.is-selected {
+  background: var(--bg-raised);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 /* chip：集合筛选条上的小标签按钮 */
