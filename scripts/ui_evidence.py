@@ -553,6 +553,17 @@ def state_ys10(session: Session, log) -> None:
 
     nav_to(session, '操作')
     time.sleep(0.4)
+    # 「保存当前条件」读的是运行配置。先把假岗位/城市放进同一个 store，
+    # 否则会拿空 query 建出一条「未命名目标」——那是假证据。
+    session.js("""(() => {
+      const app = document.querySelector('#app').__vue_app__;
+      const engine = app.config.globalProperties.$pinia._s.get('engine');
+      engine.params.query = '前端开发';
+      engine.params.city_name = '杭州';
+      engine.params.city_code = '101210100';
+      return engine.params.query;
+    })()""")
+    time.sleep(0.3)
     text = session.js('document.body.innerText') or ''
     if '目标读取失败' in text:
         # 启动时接口还没有：桩装好之后用它自己的「重新读取」

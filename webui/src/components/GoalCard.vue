@@ -267,14 +267,19 @@ async function setStatus(status: "active" | "paused") {
 
 async function saveCurrentAsGoal() {
   if (busy.value) return;
+  const query = (engine.params.query || "").trim();
+  if (!query) {
+    error.value = "先填写岗位再保存为目标。";
+    return;
+  }
   busy.value = true;
   error.value = "";
   try {
     const res = await api.createGoal({
-      title: (engine.params.query || "").trim() || "未命名目标",
+      title: query,
       platform: engine.params.site || "",
       city: engine.params.city_name || null,
-      query: (engine.params.query || "").trim(),
+      query,
       work_mode: engine.params.keyword_search ? "keyword" : "manual",
     });
     if (!res.ok || !res.goal) throw new Error(res.error || "目标未保存");
