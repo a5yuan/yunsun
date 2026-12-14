@@ -390,37 +390,15 @@ def api_results(date: str | None = None, output_dir: str | None = None,
                 platform: str | None = None):
     """最新（或指定日期）岗位 JSON。
 
-    传 ``platform`` 时按平台解析输出目录；不传时沿用旧行为（``output_dir`` 或默认平台）。
+    传 ``platform`` 时先校验再交给服务解析目录；不传时沿用旧行为
+    （``output_dir`` 或默认平台）。
     """
     if platform:
         # 先校验再 load_config：后者会 os.makedirs(output/{platform})，
         # 未知值（前端把文件名主干当平台传过来）会在 output 下留垃圾目录。
-        out = get_config("chrome", platform=_require_platform(platform)).get("output_dir", "")
-    elif output_dir:
-        out = output_dir
-    else:
-        out = get_config("chrome").get("output_dir", "")
-    files = sorted(glob.glob(os.path.join(out, "jobs_*.json")), reverse=True)
-    if not files:
-        return {"jobs": [], "file": None, "files": []}
-    target = files[0]
-    if date:
-        for f in files:
-            if date in os.path.basename(f):
-                target = f
-                break
-    result = {
-        "file": os.path.basename(target),
-        "files": [os.path.basename(x) for x in files],
-    }
-    try:
-        with open(target, "r", encoding="utf-8") as f:
-            jobs = json.load(f)
-    except Exception as exc:
-        tracer.entry("app.py:api_results", "读取岗位结果失败",
-                     {"exc_type": type(exc).__name__}, scope="error")
-        return {**result, "jobs": [], "read_error": True}
-    return {**result, "jobs": jobs}
+        platform = _require_platform(platform)
+    return review_service.list_results(
+        platform=platform, date=date, output_dir=output_dir, config_fn=get_config)
 
 
 @app.websocket("/ws")
@@ -541,8 +519,9 @@ def api_debug_panel():
 
 # ── 复核队列：状态跟踪 + 浏览器定位 + 招呼语填充 ────────────────────────────
 
+from src import review_service  # noqa: E402
 from src.runtime import get_runtime  # noqa: E402
-from src.tracking import TrackingError, track_key  # noqa: E402
+from src.tracking import track_key  # noqa: E402
 
 
 class TrackBody(BaseModel):
@@ -672,19 +651,14 @@ def _with_browser_locked(fn, prefer_chat: bool, platform: str | None):
 
 @app.get("/api/tracking")
 def api_tracking(platform: str | None = None):
-    return get_runtime(platform).tracker.all()
+    return review_service.list_tracking(platform)
 
 
 @app.post("/api/tracking")
 def api_tracking_set(body: TrackBody):
-    key = track_key(body.security_id, body.encrypt_job_id)
-    if not key:
-        return {"ok": False, "error": "缺少岗位 ID"}
-    try:
-        return {"ok": True, "record": get_runtime(body.platform or None).tracker.set(
-            key, body.status, body.note)}
-    except (ValueError, TrackingError) as exc:
-        return {"ok": False, "error": str(exc)}
+    return review_service.set_tracking(
+        body.platform or None, body.security_id, body.encrypt_job_id,
+        body.status, body.note)
 
 
 def _wait_ready(bm, timeout: float = 10.0) -> bool:
