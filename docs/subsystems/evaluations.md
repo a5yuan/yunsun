@@ -4,7 +4,7 @@
 
 - `src/evaluation_service.py`：岗位在每个目标下的评分（`evaluations`）与
   申请占用（`application_claims`）。
-- `src/storage/migrations/0007_evaluations.sql`：两张表与索引。
+- `src/storage/migrations/0010_evaluations.sql`：两张表与索引。
 - `server/app.py`：`/api/jobs/{job_id}/evaluations` 读写与 `/claims` 占位路由。
 
 不负责：真实投递/发送、岗位采集与导入、目标版本维护、前端岗位库页面。
@@ -98,7 +98,7 @@ src/storage/workspace_store.py  →  src/app_paths.py
 | 文件 | 作用 |
 |---|---|
 | `src/evaluation_service.py` | `EvaluationService.save/list_for_job/claim` |
-| `src/storage/migrations/0007_evaluations.sql` | 评估与占用建表 |
+| `src/storage/migrations/0010_evaluations.sql` | 评估与占用建表 |
 | `server/app.py` | 三个 `/api/jobs/...` 路由 |
 | `tests/test_ys15_evaluations.py` | 双目标隔离、并发占用、超时、重启、跨平台、暂停、HTTP |
 | `docs/evidence/ys-15-evaluations.md` | 隔离环境输出与并发记录 |
@@ -109,8 +109,6 @@ src/storage/workspace_store.py  →  src/app_paths.py
   也会把「结果未知」误当成「未执行」。顺序不能反。
 - **`unknown` 不是失败可重试**：它表示可能已经提交，必须先人工核实；
   删除占用或按时间解锁都会造成重复申请。
-- **迁移编号是 0007，但 base 已应用 0008**：全新库按 `[1..5,7,8]` 顺序
-  执行没问题；在「只应用过 base 清单 `[1..5,8]`」的旧库上追加 0007 会被
-  `MISSING_MIGRATION` 拦住（迁移器要求已登记版本是清单前缀）。这是发行前
-  编号协调问题，修复需要在 `workspace_store` 支持补插或统一改号；本切片
-  不改迁移器。
+- **迁移编号是 0010（调度 0009）**：base 已应用 0008，所以不再补插低编号；
+  旧库按 `[1..5,8,9,10]` 追加，迁移器的“已登记版本必须是清单前缀”检查不会
+  被触发。改动编号时同步改本文件、证据与工单，不要只改文件名。

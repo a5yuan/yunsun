@@ -1,7 +1,7 @@
 """YS-15-A：分目标评估与申请占用。
 
 全部离线：``BOSS_DATA_DIR`` / ``BOSS_APPDATA_DIR`` 指向临时目录，使用发行包内
-真实的 ``0007_evaluations.sql``；通道用计数桩，不触发任何真实发送。
+真实的 ``0010_evaluations.sql``；通道用计数桩，不触发任何真实发送。
 """
 from __future__ import annotations
 

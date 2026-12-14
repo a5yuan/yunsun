@@ -7,7 +7,7 @@
 
 - 只读写 ``workspace.sqlite3`` 的 ``evaluations`` / ``application_claims``
   与 ``jobs`` / ``goals`` / ``job_reviews``；表结构由
-  ``src/storage/migrations/0007_evaluations.sql`` 提供，必须经
+  ``src/storage/migrations/0010_evaluations.sql`` 提供，必须经
   :meth:`WorkspaceStore.prepare` 应用。
 - ``claim`` 只负责占用与结果登记，真正的通道由调用方注入 ``executor``；
   生产路由不接真实发送能力。

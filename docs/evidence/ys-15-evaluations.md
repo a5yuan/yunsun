@@ -17,18 +17,16 @@ BOSS_APPDATA_DIR=<临时目录>/appdata
 ## 迁移与建表
 
 ```text
-WORKSPACE ready applied [1, 2, 3, 4, 5, 7, 8]
-VERSIONS [1, 2, 3, 4, 5, 7, 8] NEW_TABLES ['application_claims', 'evaluations']
+WORKSPACE ready applied [1, 2, 3, 4, 5, 8, 10]
+VERSIONS [1, 2, 3, 4, 5, 8, 10] NEW_TABLES ['application_claims', 'evaluations']
 ```
 
-0007 只新增 `evaluations` 与 `application_claims`，不修改既有表。全新库按
-`[1..5,7,8]` 执行成功；历史岗位默认未评估。
+0010 只新增 `evaluations` 与 `application_claims`，不修改既有表。全新库按
+`[1..5,8,10]` 执行成功（0009 留给调度分支）；历史岗位默认未评估。
 
-> **编号协调风险（需合并前决策）**：若旧库只按 base 清单应用过
-> `[1,2,3,4,5,8]`，再加入 0007 时迁移器会以 `MISSING_MIGRATION` 拒绝启动
-> （已用隔离库复现）。全新安装/测试不受影响。修复要么在
-> `workspace_store._check_recorded` 支持补插低编号迁移，要么把 0006/0007
-> 统一改到 0009+；本切片按派单锁定 0007，未改迁移器。
+> **编号决策**：base 已应用 0008，若继续补插 0007，只应用过
+> `[1,2,3,4,5,8]` 的旧库会被 `MISSING_MIGRATION` 拦住。本轮统一把调度改为
+> 0009、评估改为 0010，旧库按 `[1..5,8,9,10]` 正常追加；不再改迁移器。
 
 ## 两目标评分独立
 
@@ -131,5 +129,5 @@ OK
 本切片没有单独做业务回退演练：它只新增两张表，停用评分不删除评估历史，
 也不影响 `job_reviews.submitted` 的共享防重；迁移事务失败由
 `WorkspaceStore` 先备份再整体回滚（YS-08 已有测试覆盖）。由于上面的编号
-问题，本次无法在旧库上构造一次真实的 0007 升级 + 备份，回退演练并入统一
-的编号修复后补做。
+问题已按 0010 重编号解决；旧库 `[1..5,8]` 追加 0010 的升级路径由
+`tests/test_ys15_evaluations.py` 的升级用例覆盖。
