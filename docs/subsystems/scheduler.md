@@ -4,7 +4,7 @@
 
 - `src/scheduler.py`：`wake` 选任务并启动下一步、UTC 整点窗口配额、空闲配额让渡、
   平台占用、队列查询与策略更新。
-- `src/storage/migrations/0006_scheduler.sql`：`goal_dispatch_policy`、
+- `src/storage/migrations/0009_scheduler.sql`：`goal_dispatch_policy`、
   `dispatch_queue`、`dispatch_charges`，并把 `tasks.state` 扩展到 `draining`。
 - `server/app.py` 调度段：`POST /api/scheduler/wake`、`GET /api/scheduler/queue`、
   `PATCH /api/scheduler/policies/{goal_id}`；接管在任务段
@@ -118,7 +118,7 @@ takeover ──删除队列项──> （无行；任务 owner=manual / state=dr
 
 ## 迁移说明
 
-0004 的 `tasks.state` CHECK 不含 `draining`。0006 在同一迁移事务内：
+0004 的 `tasks.state` CHECK 不含 `draining`。0009 在同一迁移事务内：
 
 1. 备份 `tasks` / `task_steps`；
 2. 删除 `task_steps`、`tasks`（`approvals` 的外键用
@@ -127,7 +127,7 @@ takeover ──删除队列项──> （无行；任务 owner=manual / state=dr
 4. 重建 `one_running_step`、`tasks_recovery` 索引；
 5. 创建三张调度表。
 
-迁移编号锁定 0006，不得改名；`0007` 仍可留给并行工单。
+迁移编号锁定 0009，不得改名；`0010` 留给并行的评估工单。
 
 ## 依赖方向
 
@@ -145,7 +145,7 @@ server/app.py → src/task_service.py（takeover）
 | 文件 | 作用 |
 |---|---|
 | `src/scheduler.py` | 唤醒、候选排序、配额/借用、平台占用、队列与策略 |
-| `src/storage/migrations/0006_scheduler.sql` | 三张调度表 + `draining` 状态重建 |
+| `src/storage/migrations/0009_scheduler.sql` | 三张调度表 + `draining` 状态重建 |
 | `src/task_service.py` | `takeover`、快照中的 `owner` / `draining` |
 | `server/app.py` | 调度路由与接管路由，均先于静态目录挂载 |
 | `tests/test_ys13_scheduler.py` | 优先级/借用/窗口、串并行、暂停、并发、重启、接管、API、迁移 |

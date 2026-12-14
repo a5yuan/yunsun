@@ -1,5 +1,5 @@
 -- YS-13（A 切片）：多目标调度、整点窗口配额、空闲配额让渡与手动接管。
--- 编号锁定 0006，不得改名（校验和进入发行包清单）。
+-- 编号锁定 0009，不得改名（校验和进入发行包清单）。
 --
 -- 0004 的 tasks.state CHECK 没有 draining。接管要求任务停在
 -- owner=manual / state=draining，所以这里重建 tasks 与 task_steps。

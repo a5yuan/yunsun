@@ -480,7 +480,7 @@ class SchedulerMigrationTest(unittest.TestCase):
             self.assertEqual(result["state"], "ready", result)
 
         versions = [migration.version for migration in load_migrations()]
-        self.assertIn(6, versions)
+        self.assertIn(9, versions)
         with closing(
             sqlite3.connect(str(root / "data" / "workspace.sqlite3"))
         ) as connection:
@@ -579,7 +579,7 @@ class SchedulerMigrationTest(unittest.TestCase):
 
             second = WorkspaceStore().prepare()
             self.assertEqual(second["state"], "ready", second)
-            self.assertIn(6, second["applied"], second)
+            self.assertIn(9, second["applied"], second)
 
             with closing(
                 sqlite3.connect(str(data / "workspace.sqlite3"))

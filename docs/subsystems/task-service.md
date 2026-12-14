@@ -112,7 +112,7 @@ server/app.py → src/task_service.py → src/occupancy.py
   `INPUT_CHANGED`。风险分类应由操作注册表判定（B 切片），不能信任传入值。
 - `resume` 的占用检查在写事务之外先做一次，事务内复查 rev；两步之间被抢占
   时返回 `PLATFORM_BUSY` 或 `REV_CONFLICT`，都不会留下半恢复状态。
-- `draining` 状态由 `0006_scheduler.sql` 重建 `tasks` / `task_steps` 后加入；
+- `draining` 状态由 `0009_scheduler.sql` 重建 `tasks` / `task_steps` 后加入；
   不要改回 `paused`，否则会丢失「已由用户接管」的归属事实。
 - 接管后 `pause` 只返回现状，不改写状态；`resume` / `advance` 都会拒绝。
 - 不要用 `executescript` 应用迁移（见 `workspace_store.split_sql_statements`）。

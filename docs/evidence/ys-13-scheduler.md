@@ -113,7 +113,7 @@ WAKE {"dispatched": [{"charged_to": "g2", "goal_id": "g2", "platform": "p2", "re
 
 ## 工单执行记录
 
-- 迁移：`src/storage/migrations/0006_scheduler.sql`（编号锁定 0006）。
+- 迁移：`src/storage/migrations/0009_scheduler.sql`（编号锁定 0009）。
 - 服务：`src/scheduler.py`；接管：`src/task_service.py:takeover`。
 - 路由：`server/app.py` 调度段 + 接管路由，均先于静态目录挂载。
 - 测试：`tests/test_ys13_scheduler.py`，12 条离线用例全部通过。

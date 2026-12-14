@@ -4,7 +4,7 @@
 一个写事务里完成：补队列项、选候选、抢占平台、启动下一步、记账并出队。
 生产环境不自动轮询；调用方在计划到期、用户反馈或任务结束时显式唤醒。
 
-表结构由 ``src/storage/migrations/0006_scheduler.sql`` 提供，必须经
+表结构由 ``src/storage/migrations/0009_scheduler.sql`` 提供，必须经
 :meth:`WorkspaceStore.prepare` 应用，不绕开 YS-08 的锁、备份与校验。
 """
 from __future__ import annotations
