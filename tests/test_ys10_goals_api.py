@@ -306,7 +306,10 @@ class GoalsApiTest(unittest.TestCase):
                     "SELECT version FROM schema_migrations ORDER BY version"
                 )
             ]
-        self.assertEqual(versions, [1, 2])
+        # 发行包迁移清单会随工单增长（如 YS-09 的 0003 history），
+        # 这里断言「全部已应用」而不是写死版本号。
+        packaged = workspace_store.load_migrations(workspace_store.MIGRATIONS_DIR)
+        self.assertEqual(versions, [migration.version for migration in packaged])
         self.assertEqual(len(list((self.data / "backups").glob("*.sqlite3"))), 1)
 
         goal = self.create_ok()
