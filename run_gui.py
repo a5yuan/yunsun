@@ -19,6 +19,8 @@ import threading
 import time
 import urllib.request
 import uuid
+import webbrowser
+from urllib.parse import urlsplit
 
 # 真实启动才搬迁改名前的数据目录（boss-helper → yunsun）。
 # 被测试 import 时不打开，避免跑测试去动用户真实的 %APPDATA%。
@@ -291,6 +293,7 @@ class _PickApi:
         self._base_url = ""
         self._on_quit = None
         self._window_action = None
+        self._open_external = None
 
     # ── 文件选择 ───────────────────────────────────────────────
     def pick_folder(self):
@@ -395,6 +398,13 @@ class _PickApi:
             return {"ok": False, "error": "WINDOW_ACTION_UNAVAILABLE"}
         return callback(action)
 
+    def open_external(self, url):
+        """``open_external`` 的 js_api 兼容入口；打开规则与暴露函数一致。"""
+        callback = self._open_external
+        if callback is None:
+            return {"ok": False, "error": "OPEN_EXTERNAL_UNAVAILABLE"}
+        return callback(url)
+
 
 def _request_page_close(window) -> bool:
     """请求网页弹关窗三选；桥不可用或调用失败时返回 False。
@@ -471,6 +481,57 @@ def _expose_window_action(window, bridge: _WindowActionBridge) -> bool:
         return True
     except Exception as exc:  # noqa: BLE001 - 老版本没有 expose 时继续用 js_api
         print(f"[gui] window.expose 不可用，改挂 js_api.window_action: {exc}")
+        return False
+
+
+# 原平台原文跳转：只允许公开 HTTPS 的平台域名。真正的岗位归属校验在
+# `GET /api/library/jobs/{id}/detail`（can_open_original / original_url）；
+# 桌面桥再挡一层，避免网页把任意 URL 交给系统浏览器打开。
+EXTERNAL_HOSTS = ("zhipin.com", "zhaopin.com", "xiaohongshu.com")
+
+
+def _allowed_external_url(url: str) -> bool:
+    text = str(url or "").strip()
+    if not text:
+        return False
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.netloc:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return any(host == allowed or host.endswith("." + allowed) for allowed in EXTERNAL_HOSTS)
+
+
+class _ExternalBridge:
+    """网页 ``open_external(url)``：只打开服务端已校验过的平台原文。
+
+    ``opener`` 可注入，测试用桩记录调用次数与 URL；生产默认系统浏览器。
+    """
+
+    def __init__(self, opener=None):
+        self._opener = opener or webbrowser.open
+
+    def open_external(self, url: str) -> dict[str, object]:
+        text = str(url or "").strip()
+        if not _allowed_external_url(text):
+            return {"ok": False, "error": "URL_NOT_ALLOWED"}
+        try:
+            opened = self._opener(text)
+        except Exception as exc:  # noqa: BLE001 - 打开失败交给网页提示
+            print(f"[gui] 打开原文失败: {exc}")
+            return {"ok": False, "error": "OPEN_FAILED"}
+        return {"ok": opened is not False}
+
+
+def _expose_open_external(window, bridge: _ExternalBridge) -> bool:
+    """优先 ``window.expose``；老版本由 ``_PickApi.open_external`` 兜底。"""
+    try:
+        window.expose(bridge.open_external)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 老版本没有 expose 时继续用 js_api
+        print(f"[gui] window.expose 不可用，open_external 改由 js_api 提供: {exc}")
         return False
 
 
@@ -968,6 +1029,11 @@ def _main_impl():
     pick_api._window_action = action_bridge.window_action
     if not _expose_window_action(window, action_bridge):
         print("[gui] window_action 改由 js_api.window_action 提供")
+    # 原文跳转：前端只在详情接口返回 can_open_original=true 后传 original_url。
+    external_bridge = _ExternalBridge()
+    pick_api._open_external = external_bridge.open_external
+    if not _expose_open_external(window, external_bridge):
+        print("[gui] open_external 改由 js_api.open_external 提供")
     # icon= 让 pywebview 的 winforms 后端把 yunsun.ico 设成窗体图标（标题栏 + 任务栏）。
     # 源码模式跑的是 pythonw.exe，不给图标 Windows 就用 Python 的蟒蛇图标。
     try:

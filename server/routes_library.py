@@ -78,3 +78,17 @@ def get_library_job(job_id: str):
     except LibraryError as exc:
         return _error_response(exc)
     return {"ok": True, "job": job}
+
+
+@router.get("/jobs/{job_id}/detail")
+def get_library_job_detail(job_id: str):
+    """YS-26：岗位详情 + 最新快照时间 + 评估 + 平台校验过的原文地址。
+
+    原文地址只在这里计算：``can_open_original`` 为 false 时连
+    ``original_url`` 键都不返回，前端不能拿半成品链接去打开。
+    """
+    try:
+        detail = _library_service.detail(job_id)
+    except LibraryError as exc:
+        return _error_response(exc)
+    return {"ok": True, "detail": detail}

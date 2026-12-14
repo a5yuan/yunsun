@@ -37,9 +37,17 @@ job_company_index  从 fields_json.company 重建的查询投影
   `None` 表示第一页，不替调用方猜旧过滤条件。
 - **公司索引可重建**：`job_company_index` 只从 `fields_json.company` 提取，
   空值不写行；读取时用 `COALESCE(company, '')`，缺失显示为空字符串，不猜。
-- **详情不拼版本**：同一岗位有多份 occurrence 时取
-  `(file_key, row_no)` 最早的一份，并在 `source` 里标明来源；没有快照返回
-  `NOT_FOUND`，不拿 `jobs.title` 冒充快照。
+- **详情不拼版本**：同一岗位有多份 occurrence 时，优先取 `collected_at` 最新
+  的一份，并在 `source` 里标明来源；最新时间并列、缺失或不可解析时无法确定
+  先后，返回 `candidates[]` 让调用方选来源，字段仍只来自按 `(file_key, row_no)`
+  排序的第一份，**不拼接**不同版本。没有快照返回 `NOT_FOUND`，不拿
+  `jobs.title` 冒充快照（快照缺 title 时才退回岗位头）。
+- **原文只在平台校验通过时返回**：`can_open_original=true` 需同时满足
+  `https://`、域名属于该平台白名单（`zhipin.com` / `zhaopin.com` /
+  `xiaohongshu.com`）、平台与域名一致、稳定 id 是 URL 路径里的完整一段
+  （只包含子串不算）。BOSS 缺显式链接时可用 `source_id`（encryptJobId）拼
+  公开详情页；其他平台不猜 URL 模板。校验不过时响应里不出现
+  `original_url`，不造假链接。
 
 ## 接口
 
@@ -51,7 +59,8 @@ LibraryService().search(q="", status="", platform="", limit=30, cursor=None)
 
 LibraryService().detail(job_id)
 # -> 快照字段平铺 + job_id/platform/source_id/title/updated_at/snapshot_at/
-#    source/submitted/drafted/claim_state/status
+#    source/submitted/drafted/claim_state/status/evaluations/
+#    can_open_original [+ original_url] [+ candidates]
 ```
 
 `status` 过滤值：`""` / `"all"`（全部）、`"submitted"`、`"drafted"`、
@@ -77,8 +86,11 @@ LibraryService().detail(job_id)
 `status` 的派生顺序：`submitted` → `unknown` → `pending` → `drafted` → `new`。
 `claim_state` 始终保留数据库原值，调用方不需要从 `status` 反推待核实。
 
-详情额外返回 `snapshot_at`（快照里的 `collected_at`；缺失就是 `null`）与
-`source`（`{file, row_no}`）。`updated_at` 是岗位更新时间，不是投递时间。
+详情额外返回 `snapshot_at`（选中快照的 `collected_at`；未知就是 `null`）、
+`source`（`{file, row_no}`）、`evaluations`（按目标各一条当前评分）与
+`can_open_original`；只有校验通过时才带 `original_url`，多版本先后不确定时
+带 `candidates[]`（`{file, row_no, snapshot_at}`）。`updated_at` 是岗位更新时间，
+不是投递时间。
 
 错误码：`INVALID_FIELD` / `INVALID_STATUS` / `INVALID_LIMIT` /
 `INVALID_CURSOR`（400）、`NOT_FOUND`（404）、`DB_ERROR`（500）、
@@ -90,6 +102,7 @@ HTTP 层（YS-24 R2，`server/routes_library.py`）只做参数解析和错误�
 |---|---|---|
 | GET | `/api/library/jobs?q=&status=&platform=&limit=&cursor=` | `{ok, items, total, next_cursor}` |
 | GET | `/api/library/jobs/{job_id}` | `{ok, job}`（最小详情；无快照 404） |
+| GET | `/api/library/jobs/{job_id}/detail` | `{ok, detail}`（YS-26：快照 + 评估 + 原文校验；无快照 404） |
 
 - `limit` 缺省 30，范围 1–100；非整数 / 越界返回 400 `BAD_LIMIT`。
 - 非法 `cursor` 返回 400 `BAD_CURSOR`，不静默回到第一页。
@@ -147,7 +160,9 @@ src/storage/workspace_store.py  →  src/app_paths.py
 | `tests/test_ys24_library.py` | 游标、翻页、草稿/待核实、跨平台、详情、回填 |
 | `tests/test_ys24_library_api.py` | HTTP 翻页、过滤、草稿、空结果、BAD_CURSOR、详情 |
 | `tests/test_ys24_migrations.py` | 旧库 `[1..5,8,9,10]` 追加 0011 / 0012 |
+| `tests/test_ys26_detail_api.py` | 详情接口、原文白名单、多版本 candidates、`open_external` 桥 |
 | `docs/evidence/ys-24-library.md` | 隔离假数据与查询输出 |
+| `docs/evidence/ys-26-detail.md` | 详情接口 / 原文校验 / 桌面桥的隔离证据 |
 
 ## 已知陷阱
 
