@@ -2,7 +2,8 @@
 /**
  * 左侧悬浮导航栏（ADR-0018）。
  *
- * 窄图标条常驻，鼠标悬停滑出文字标签。6 个入口：操作/岗位/工作台/复核/统计 + 设置（沉底）。
+ * 窄图标条常驻，鼠标悬停滑出文字标签。7 个入口：首页/操作/岗位/工作台/复核/统计
+ * + 设置（沉底）。首页（YS-20）排第一：先看有什么、要确认什么、做到哪，再去操作。
  * 用 useNav 的 activePage 管当前页；点图标切页。
  */
 import { useNav, type PageKey } from "@/composables/useNav";
@@ -15,8 +16,13 @@ interface NavItem {
   icon: string; // SVG path 串（stroke 风格，24×24 viewBox）
 }
 
-// 图标：操作=播放三角 / 岗位=表格 / 复核=勾选 / 统计=柱状 / 设置=齿轮
+// 图标：首页=房子 / 操作=播放三角 / 岗位=表格 / 复核=勾选 / 统计=柱状 / 设置=齿轮
 const items: NavItem[] = [
+  {
+    key: "home",
+    label: "首页",
+    icon: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5"/>',
+  },
   {
     key: "operation",
     label: "操作",

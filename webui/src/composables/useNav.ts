@@ -9,6 +9,7 @@ import { ref } from "vue";
  * 新增页面（如 YS-27 的 `workbench`）直接加到这个联合类型里，不要用类型断言绕过。
  */
 export type PageKey =
+  | "home"
   | "operation"
   | "jobs"
   | "workbench"
@@ -16,6 +17,8 @@ export type PageKey =
   | "stats"
   | "settings";
 
+// 启动页仍是「操作」：引导、首启向导、日志定位都按它写；首页（YS-20）是
+// 三块只读视图，从导航首项进入，不抢启动页（切启动页要另开工单验证全流程）。
 const activePage = ref<PageKey>("operation");
 
 export function useNav() {

@@ -11,6 +11,7 @@ import ConfigPanel from "@/components/ConfigPanel.vue";
 import CollapsedConfigPanel from "@/components/CollapsedConfigPanel.vue";
 import ControlBar from "@/components/ControlBar.vue";
 import GoalCard from "@/components/GoalCard.vue";
+import StrategyPanel from "@/components/StrategyPanel.vue";
 import PlanCard from "@/components/PlanCard.vue";
 import PreferencesPanel from "@/components/PreferencesPanel.vue";
 import LogConsole from "@/components/LogConsole.vue";
@@ -77,6 +78,8 @@ onMounted(() => {
     <!-- 目标卡片（YS-10）：不新增导航页，放在操作页顶部 -->
     <GoalCard class="mx-4 mt-4" />
     <!-- 目标计划（YS-19）：挂在目标卡片下方，展示六态与暂停/继续 -->
+    <!-- 求职策略三档（YS-28）：挂在目标卡下方，随目标版本生效 -->
+    <StrategyPanel class="mx-4 mt-3" />
     <PlanCard class="mx-4 mt-3" />
     <!-- 目标偏好（YS-17）：挂在目标卡片所在的操作页，不新增导航页 -->
     <PreferencesPanel class="mx-4 mt-3" />
