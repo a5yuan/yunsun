@@ -16,9 +16,10 @@
  * 手动路线（小红书这类）：不自动发起搜索，只提示「先在浏览器选好岗位列表，
  * 本次只读取当前页」，后端回 `manual_required`。
  */
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { discoveryApi, type DiscoveryConditions, type DiscoverySource, type DiscoveryStatus } from "@/api";
 import { useEngine } from "@/stores/engine";
+import NlSearchBar from "@/components/NlSearchBar.vue";
 
 const engine = useEngine();
 
@@ -163,6 +164,28 @@ function conditions(): DiscoveryConditions {
   };
 }
 
+/**
+ * 一句话检索的「搜索」落地：把预览条件写进手填表单，**等 watcher 跑完**再发起检索。
+ *
+ * 顺序不能反：条件 watcher 会作废上一轮回包（`invalidateFromConditions` 里 seq++），
+ * 如果先 start 再改条件，刚发出去的那一轮会满门被自己作废。
+ */
+async function applyAndSearch(c: {
+  query: string;
+  city: string;
+  min_monthly_cny: number | null;
+  exclusions: string[];
+}) {
+  query.value = c.query;
+  city.value = c.city;
+  minMonthly.value = c.min_monthly_cny;
+  await nextTick();
+  if (c.exclusions.length) {
+    notice.value = `排除项 ${c.exclusions.join("、")} 已记录：本轮检索不会自动套用，请在结果里逐条核对`;
+  }
+  await start();
+}
+
 async function start() {
   error.value = "";
   notice.value = "";
@@ -289,6 +312,13 @@ const itemsCount = (s: DiscoverySource) => (s.items ? s.items.length : null);
 
 <template>
   <section class="shrink-0 flex flex-col gap-2" data-testid="discovery-panel">
+    <!-- YS-25：一句话描述 → 可编辑预览 → 「搜索」/「保存目标」两个独立按钮 -->
+    <NlSearchBar
+      :platforms="selected"
+      :platform="selected[0] || ''"
+      @search="applyAndSearch"
+    />
+
     <!-- 常用条件：关键词 / 城市 / 来源。剩下的折叠。 -->
     <div class="flex flex-wrap items-end gap-2">
       <label class="flex flex-col gap-1">

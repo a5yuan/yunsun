@@ -19,6 +19,7 @@
  */
 import { computed, ref, watch } from "vue";
 import { GlassTag } from "@/ui";
+import ChatDrawer from "@/components/ChatDrawer.vue";
 import {
   api,
   type Goal,
@@ -50,6 +51,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "copy-title", title: string): void;
+  /** 对话确认后的同步目标（只由确认回执合成，不补 GET）；调用方用来刷新自己的列表 */
+  (e: "goal-saved", goal: Goal): void;
 }>();
 
 // ============================================================================
@@ -609,6 +612,44 @@ watch(
   },
 );
 
+// ============================================================================
+// YS-21：带入对话（只带当前这一条岗位；目标列表只读，不自动选首项）
+// ============================================================================
+const chatOpen = ref(false);
+const chatGoals = ref<Goal[]>([]);
+const chatGoalsNotice = ref("");
+let chatGoalsToken = 0;
+
+async function openChat() {
+  if (!props.job) return;
+  chatGoalsNotice.value = "";
+  if (props.goals && props.goals.length) {
+    chatGoals.value = props.goals;
+  } else if (!chatGoals.value.length) {
+    const token = ++chatGoalsToken;
+    try {
+      const res = await api.getGoals();
+      if (token !== chatGoalsToken) return;
+      chatGoals.value = (res && res.ok !== false && res.goals) || [];
+      if (!chatGoals.value.length) chatGoalsNotice.value = "还没有目标：先在操作页保存一个目标再讨论";
+    } catch {
+      if (token !== chatGoalsToken) return;
+      chatGoalsNotice.value = "目标列表读取失败：可以先选目标后重试，手动页不受影响";
+    }
+  }
+  if (chatGoals.value.length) chatOpen.value = true;
+}
+
+function closeChat() {
+  chatOpen.value = false;
+}
+
+function onGoalSaved(goal: Goal) {
+  const idx = chatGoals.value.findIndex((g) => g.id === goal.id);
+  if (idx >= 0) chatGoals.value = chatGoals.value.map((g, i) => (i === idx ? goal : g));
+  emit("goal-saved", goal);
+}
+
 defineExpose({
   jobKey,
   receiveDetail,
@@ -624,6 +665,12 @@ defineExpose({
   matchError,
   matchDiscarded,
   matchJobId,
+  chatOpen,
+  chatGoals,
+  chatGoalsNotice,
+  openChat,
+  closeChat,
+  onGoalSaved,
 });
 </script>
 
@@ -1001,6 +1048,32 @@ defineExpose({
           查看原文只在服务端校验通过后出现；打开只跳转，不改投递状态
         </span>
       </div>
+
+      <!-- YS-21：带入对话（只带当前岗位） -->
+      <div class="px-4 py-3 border-t border-bg-border flex flex-wrap items-center gap-2">
+        <button
+          data-testid="job-detail-chat"
+          class="btn-ghost !py-1.5 text-xs"
+          :disabled="!jobKey"
+          :title="`带入对话（只带当前岗位${title ? '：' + title : ''}，不带其他岗位或简历）`"
+          @click="openChat"
+        >带入对话</button>
+        <span class="text-[11px] text-fg-subtle">只带当前岗位；对话只提建议，确认前不写入</span>
+        <span
+          v-if="chatGoalsNotice"
+          data-testid="job-detail-chat-notice"
+          role="status"
+          class="text-[11px] text-amber-600"
+        >{{ chatGoalsNotice }}</span>
+      </div>
+
+      <ChatDrawer
+        :open="chatOpen"
+        :goals="chatGoals"
+        :job="job"
+        @close="closeChat"
+        @saved="onGoalSaved"
+      />
     </div>
   </div>
 </template>
