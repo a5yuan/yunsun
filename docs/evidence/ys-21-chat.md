@@ -28,6 +28,8 @@ python -m pytest tests/test_ys10_goals_api.py tests/test_ys20_workspace.py \
 | 预览与取消零业务写入，取消后旧凭据不可确认 | `PreviewTest.test_preview_and_cancel_leave_zero_business_writes` |
 | 岗位存在与目标关联校验（错目标 409 / 不存在 404 / 未归类可讨论） | `PreviewTest.test_job_association_is_checked_before_model_call` |
 | 编辑后重新签发，旧 previewId 失效 | `PreviewTest.test_edit_reissues_preview_and_invalidates_old` |
+| 新签发取代旧凭据，旧凭据 409 `PREVIEW_STALE` 且零写入 | `PreviewTest.test_superseded_preview_is_stale_with_zero_writes` |
+| 路由层预览 / 取消零业务写入 | `ChatApiTest.test_http_preview_and_cancel_leave_zero_business_writes` |
 | 模型候选 patch 字段白名单 / 非法输出拒绝 | `PreviewTest.test_patch_whitelist_rejects_disallowed_or_invalid_fields` |
 | 模型结果未知不签发预览、零业务写入 | `PreviewTest.test_model_unknown_does_not_issue_preview_or_write` |
 | 双击 + 断线重放只升一版；同 request 不同内容 / 同 preview 不同 request 拒绝 | `ConfirmTest.test_double_click_and_replay_bump_only_one_version` |
@@ -148,7 +150,47 @@ confirm_after_restore: {'goalId': 'goal-eb74f30cd35b48fb', 'savedVersion': 2}
 模型置为不可用（模拟停用 / 关闭对话入口）：新预览报错，手动 `GoalService.patch`
 仍把目标从 v2 改到 v3，版本历史保留 v1/v2/v3，已提交回执与审计记录仍在。
 
-## 5. 边界与未做
+## 5. R3 联调修补（2026-12-15，分支 `legion/charlie-r17`）
+
+- 编辑或同会话同目标新签发时，旧 `previewId` 记入进程内 stale 表；持旧凭据
+  确认返回 409 `PREVIEW_STALE`（不再与无效 / 已取消的 `PREVIEW_INVALID` 混用）。
+- 回执重放校验 `expectedVersion`：同 `requestId` 不同 `patch` 或不同
+  `expectedVersion` 返回 409 `IDEMPOTENCY_CONFLICT`；同请求同内容重放仍返回原
+  `{goalId, savedVersion}`，且 `saved_version = base_version + 1`。
+- 路由层补零写入断言：`POST /api/chat/preview` 与取消后六张业务表计数不变，
+  取消后旧凭据确认报 `PREVIEW_INVALID`。
+
+真实 curl（隔离 `D:/tmp/charlie-r17-curl/{data,app}`，模拟模型，端口 8798）：
+
+```text
+POST /api/chat/preview → p-685a3210fd324040（patch={"hard_conditions":{"city":"杭州"}}）
+业务表计数：goals=1, goal_versions=1, goal_plans=0, goal_change_receipts=0, audit_events=0
+
+POST /api/chat/preview（编辑重签发）→ p-e2bed9879b3b4135，旧 p-685... 取代
+
+POST /api/goals/goal-2c550a25671e462a/confirm（旧凭据 p-685...）
+HTTP 409 {"ok":false,"error":"预览凭据已被编辑后的新预览取代，请使用最新预览","code":"PREVIEW_STALE"}
+
+POST /api/goals/goal-2c550a25671e462a/confirm（新凭据 p-e2be...）
+HTTP 200 {"ok":true,"goalId":"goal-2c550a25671e462a","savedVersion":2}
+
+POST 同请求同 payload 重放
+HTTP 200 {"ok":true,"goalId":"goal-2c550a25671e462a","savedVersion":2}
+
+POST 同 requestId 改 patch={"city":"宁波"}
+HTTP 409 {"ok":false,"error":"相同 requestId 对应了不同内容或标识","code":"IDEMPOTENCY_CONFLICT"}
+
+GET /api/goals → version=2, hard_conditions={"city":"杭州","degree":"本科"}
+GET /api/goals/.../versions → [2, 1]
+回执：('r-http', base_version=1, saved_version=2)，goal_change_receipts=1，audit_events=1
+```
+
+测试：`python -m pytest tests/test_ys21_chat.py tests/test_ys25_parse.py -q`
+→ 33 passed；新增 `test_superseded_preview_is_stale_with_zero_writes`、
+`test_http_preview_and_cancel_leave_zero_business_writes`，以及 HTTP 重放改内容
+409 断言。
+
+## 6. 边界与未做
 
 - 前端对话抽屉、标签移除与迟到响应丢弃由 Echo R3 负责；本切片只做后端契约。
 - 不调用真实模型；模型不可用时返回 403/502 错误，前端保留文本转手动编辑。

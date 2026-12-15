@@ -25,6 +25,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -50,6 +51,7 @@ MAX_OUTPUT = 800
 MAX_MESSAGE = 2000
 PREVIEW_TTL_SECONDS = 300
 DEFAULT_SESSION = "local"
+MAX_STALE_PREVIEWS = 512
 
 # 对话只能建议修改这些目标字段；status / 审批动作 / 平台操作不在其中。
 EDITABLE_FIELDS = ("title", "city", "query", "work_mode", "hard_conditions")
@@ -240,6 +242,9 @@ class ChatService:
         self._preview_lock = threading.RLock()
         self._previews: dict[str, dict[str, Any]] = {}
         self._active_by_scope: dict[tuple[str, str], str] = {}
+        # 被新预览取代（编辑重签发 / 同会话同目标新签发）的旧凭据；
+        # 确认时返回 PREVIEW_STALE 而不是笼统的 PREVIEW_INVALID。
+        self._stale_previews: OrderedDict[str, int] = OrderedDict()
         self._notify_lock = threading.Lock()
         self._subscribers: list[Callable[[dict[str, Any]], Any]] = []
         self._last_notified: dict[str, int] = {}
@@ -329,6 +334,17 @@ class ChatService:
         if self._active_by_scope.get(scope) == preview_id:
             self._active_by_scope.pop(scope, None)
 
+    def _supersede_preview(self, preview_id: str) -> None:
+        """旧凭据被新预览取代：记入 stale 并移除活动项。"""
+        record = self._previews.get(preview_id)
+        if record is None:
+            return
+        self._stale_previews.pop(preview_id, None)
+        self._stale_previews[preview_id] = int(record["expires_at"])
+        while len(self._stale_previews) > MAX_STALE_PREVIEWS:
+            self._stale_previews.popitem(last=False)
+        self._drop_preview(preview_id)
+
     def _issue_preview(
         self,
         *,
@@ -355,7 +371,7 @@ class ChatService:
             scope = (session, goal_id)
             previous = self._active_by_scope.get(scope)
             if previous:
-                self._drop_preview(previous)
+                self._supersede_preview(previous)
             self._previews[preview_id] = record
             self._active_by_scope[scope] = preview_id
         return record
@@ -364,6 +380,12 @@ class ChatService:
         with self._preview_lock:
             record = self._previews.get(preview_id)
             if record is None:
+                if preview_id in self._stale_previews:
+                    raise ChatError(
+                        "PREVIEW_STALE",
+                        "预览凭据已被编辑后的新预览取代，请使用最新预览",
+                        status_code=409,
+                    )
                 raise ChatError(
                     "PREVIEW_INVALID",
                     "预览凭据无效或已被重新签发",
@@ -583,15 +605,14 @@ class ChatService:
             )
         normalized = _normalize_patch(patch)
         with self._preview_lock:
-            if preview_id in self._previews:
-                self._drop_preview(preview_id)
-        record = self._issue_preview(
-            session=session,
-            goal_id=goal_id,
-            base_version=current_version,
-            job_id=old.get("job_id"),
-            patch=normalized,
-        )
+            self._supersede_preview(preview_id)
+            record = self._issue_preview(
+                session=session,
+                goal_id=goal_id,
+                base_version=current_version,
+                job_id=old.get("job_id"),
+                patch=normalized,
+            )
         return self._preview_view(goal, record)
 
     def _preview_view(
@@ -659,6 +680,10 @@ class ChatService:
                         or (
                             supplied_hash is not None
                             and str(row["payload_hash"]) != supplied_hash
+                        )
+                        or (
+                            expected is not None
+                            and expected != int(row["base_version"])
                         )
                     ):
                         raise ChatError(
