@@ -943,6 +943,10 @@ export interface PreferencesLearningResult {
 }
 
 // ---- 目标计划（YS-19）----
+// 形状以 `server/routes_plans.py` + `src/planner_service.py:_plan()` 为准：
+// 计划 = {id, goalId, goalVersion, eventId, state, createdAt, dueAt, steps[], rationale, runs}
+// 步骤 = {id, skill, skillVersion, jobId, after[]}；`runs` 是 步骤 id → 任务 id 的映射。
+// 后端**没有** `cause` / `next` / `excluded_reasons`，前端不得编造。
 
 export type PlanState =
   | "ready"
@@ -953,31 +957,36 @@ export type PlanState =
   | "obsolete";
 
 export interface PlanStep {
-  seq: number;
+  /** 步骤 ID；依赖（after）与 runs 映射都以它为准 */
+  id: string;
   skill: string;
-  task_id?: string | null;
-  /** 已有结果 = 该步完成；null / 缺省仍是待执行 */
-  result?: unknown;
+  skillVersion?: number;
+  /** 步骤指向的候选岗位 */
+  jobId?: string;
+  /** 依赖的前置步骤 ID */
+  after?: string[];
 }
 
 export interface GoalPlan {
   id: string;
-  goal_id: string;
-  version: number;
+  goalId: string;
+  goalVersion: number;
+  eventId?: string;
   state: PlanState;
-  cause: string;
+  /** 步骤 id → 任务 id；有映射说明该步已启动（不等于成功） */
+  runs: Record<string, string>;
   steps: PlanStep[];
-  next?: string | null;
-  excluded_reasons?: Array<string | Record<string, unknown>>;
-  created_at: number;
+  rationale?: string | null;
+  createdAt: number;
+  dueAt?: number;
   [k: string]: unknown;
 }
 
 export interface GoalPlansResult {
   ok: boolean;
+  /** 路由回包里的目标 id 是 snake_case */
+  goal_id?: string;
   plans?: GoalPlan[];
-  /** 无合格岗位时的排除原因（可能挂在响应上，也可能挂在单个计划上） */
-  excluded_reasons?: Array<string | Record<string, unknown>>;
   code?: string;
   error?: string;
 }
@@ -1719,60 +1728,89 @@ export const workbenchApi = {
 };
 
 // ---- AI 网关与预算账本（YS-16，金额单位：人民币微元整数）----
+// 形状以 `server/routes_ai_gateway.py` + `src/model_gateway.py` 为准：
+// GET /api/ai/gateway → {ok, gateway:{providers, routes, authorized, limits, goalLimits, frozen}, credentialsSource}
+// GET /api/ai/usage   → {ok, usage:{utc, now, day, month, goals[]}}
 
 export interface AiGatewayProvider {
-  id: string;
-  label: string;
-  /** 默认不授权：只有后端明确返回 true 才算勾选 */
-  authorized: boolean;
+  model: string;
+  capabilities: string[];
+  /** 每 1k token 输入 / 输出单价（微元） */
+  inputMicroPer1k: number;
+  outputMicroPer1k: number;
 }
 
-/** 三档额度，微元整数；0 表示禁止付费。 */
-export interface AiBudgetLimits {
-  day: number;
-  month: number;
-  goal: number;
+/** 三档全局额度（微元整数）；0 表示禁止付费。 */
+export interface AiGatewayLimits {
+  dailyMicro: number;
+  monthlyMicro: number;
+  goalMicro: number;
 }
 
 export interface AiGatewaySnapshot {
-  providers: AiGatewayProvider[];
-  budgets: AiBudgetLimits;
-  usage: AiBudgetLimits;
+  /** 供应商按名字映射；授权在 authorized 里，缺键/非 true 一律按未授权 */
+  providers: Record<string, AiGatewayProvider>;
+  routes: Record<string, string>;
+  authorized: Record<string, boolean>;
+  limits: AiGatewayLimits;
+  /** 每个目标单独的累计额度（目标 id → 微元）；缺省回落到 limits.goalMicro */
+  goalLimits: Record<string, number>;
+  frozen: string[];
 }
 
 export interface AiGatewayReply {
   ok: boolean;
   gateway: AiGatewaySnapshot;
+  credentialsSource?: string;
+  code?: string;
+  error?: string;
 }
 
+/** PUT 只发后端接受的字段：`providers` / `authorized` 是**字典**，不是数组；额度是 `limits`。 */
 export interface AiGatewaySavePayload {
-  providers: { id: string; authorized: boolean }[];
-  budgets: AiBudgetLimits;
+  providers?: Record<string, Partial<AiGatewayProvider>>;
+  authorized?: Record<string, boolean>;
+  limits?: Partial<AiGatewayLimits>;
+  goalLimits?: Record<string, number>;
+  routes?: Record<string, string>;
+  frozen?: string[];
 }
 
 export interface AiUsageBucket {
-  settled: number;
-  held: number;
-  limit: number;
+  /** 周期起点（UTC 整数秒；目标累计为 0） */
+  start?: number;
+  settledMicro: number;
+  heldMicro: number;
+  remainingMicro: number;
+  limitMicro: number;
+  /** 下次重置时间（UTC 整数秒）；仅日/月有，目标累计为 null */
+  resetAt?: number | null;
+}
+
+export interface AiUsageGoal extends AiUsageBucket {
+  goalId: string;
 }
 
 export interface AiUsageSnapshot {
+  utc: boolean;
+  now: number;
   day: AiUsageBucket;
   month: AiUsageBucket;
-  goal: AiUsageBucket;
-  /** UTC 整数秒；日/月重置时间（目标累计不自动重置） */
-  reset_at: number | { day?: number; month?: number };
+  goals: AiUsageGoal[];
 }
 
 export const gatewayApi = {
   get: () => jsonFetch<AiGatewayReply>("/api/ai/gateway"),
 
-  /** 整对象保存（供应商授权 + 三档额度），缺字段会被后端当成未授权/零额度 */
+  /** 按传入字段合并保存（authorized / limits 为字典）；只发后端接受的键 */
   save: (payload: AiGatewaySavePayload) =>
     jsonFetchWithReason<AiGatewayReply>("/api/ai/gateway", {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
 
-  usage: () => jsonFetch<{ ok: boolean; usage: AiUsageSnapshot }>("/api/ai/usage"),
+  usage: () =>
+    jsonFetch<{ ok: boolean; usage: AiUsageSnapshot; code?: string; error?: string }>(
+      "/api/ai/usage"
+    ),
 };
