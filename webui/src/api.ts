@@ -954,6 +954,8 @@ export interface GoalStrategySetResult {
 }
 
 export interface GoalDraft {
+  /** 独立请求标识：双击 / 重放不重复建目标（YS-25，后端按号幂等） */
+  request_id?: string;
   title: string;
   platform: string;
   city?: string | null;
@@ -1617,6 +1619,124 @@ export const discoveryApi = {
     jsonFetchWithReason<{ ok: boolean }>(
       `/api/discovery/search/${encodeURIComponent(searchId)}/cancel`,
       { method: "POST", body: JSON.stringify(platform ? { platform } : {}) }
+    ),
+};
+
+// ── 上下文对话与目标变更（YS-21）─────────────────────────────────
+//
+// 契约**照抄后端实现**（`server/routes_chat.py` + `src/chat_service.py`），不是工单
+// 草图的 `PREVIEW_STALE`：
+//
+//   POST /api/chat/preview        → {ok, previewId, before, patch, expiresAt,
+//                                    changed, hardChange, requiresConfirm, stopsActivePlans}
+//   POST /api/goals/{id}/confirm  → {ok, goalId, savedVersion}
+//   取消                          → **没有取消路由**，取消就是前端零请求丢掉草稿
+//
+// 错误按 code 分支，不解析文案。真实码是这四个（工单草图里的 PREVIEW_STALE 不存在）：
+//   PREVIEW_INVALID / PREVIEW_EXPIRED / PREVIEW_PATCH_MISMATCH / VERSION_CONFLICT
+
+export interface ChatPreview {
+  previewId: string;
+  /** 已保存值（只含目标公开字段，不含简历 / 其他岗位） */
+  before: Record<string, unknown>;
+  /** 候选变更；编辑后的重新签发会带回最终的 patch */
+  patch: Record<string, unknown>;
+  /** Unix 秒（UTC 整数） */
+  expiresAt: number;
+  changed?: boolean;
+  hardChange?: boolean;
+  requiresConfirm?: boolean;
+  /** true = 这次变更会让在跑的旧计划停止，界面必须说出来 */
+  stopsActivePlans?: boolean;
+}
+
+export interface ChatPreviewResult extends Partial<ChatPreview> {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  expiresAt?: number;
+}
+
+export interface ChatConfirmResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  goalId?: string;
+  savedVersion?: number;
+  /** 版本冲突时后端带回的当前版本 */
+  current_version?: number;
+}
+
+export const chatApi = {
+  /** 生成候选变更预览；带 previewId + patch 时由服务重新签发（旧凭据立刻失效）。 */
+  preview: (body: {
+    goalId: string;
+    version: number;
+    jobId?: string;
+    message?: string;
+    previewId?: string;
+    patch?: Record<string, unknown>;
+  }) => goalFetch<ChatPreviewResult>("/api/chat/preview", "POST", body),
+
+  /** 只有用户点确认才走到这里；幂等靠 requestId（同请求重放不重复升版）。 */
+  confirm: (
+    goalId: string,
+    body: {
+      previewId: string;
+      requestId: string;
+      goalId: string;
+      expectedVersion?: number;
+      patch?: Record<string, unknown>;
+    },
+  ) =>
+    goalFetch<ChatConfirmResult>(
+      `/api/goals/${encodeURIComponent(goalId)}/confirm`,
+      "POST",
+      body,
+    ),
+};
+
+// ── 一句话检索解析（YS-25）───────────────────────────────────────
+//
+//   POST   /api/discovery/parse              → {ok, status, preview_id, expires_at,
+//                                               query, city, min_monthly_cny,
+//                                               exclusions, unresolved}
+//   DELETE /api/discovery/parse/{preview_id}  → {ok, cancelled}
+//
+// **模型不可用不是失败**：后端回 `ok:true` + `status:"manual_fallback"` +
+// `code:"MANUAL_FALLBACK"`。界面按 status 判定，别看 ok。
+
+export interface NlParsePreview {
+  preview_id: string | null;
+  expires_at: number | null;
+  query: string;
+  city: string;
+  min_monthly_cny: number | null;
+  exclusions: string[];
+  /** 没听懂的条件名；界面要逐项追问（例如「25以上」缺单位） */
+  unresolved: string[];
+}
+
+export interface NlParseResult extends NlParsePreview {
+  ok: boolean;
+  /** parsed | manual_fallback */
+  status: string;
+  fallback?: boolean;
+  code?: string;
+  reason?: string;
+  error?: string;
+}
+
+export const nlApi = {
+  /** 只解析用户输入，不搜索、不写目标、不发简历。 */
+  parse: (text: string) =>
+    goalFetch<NlParseResult>("/api/discovery/parse", "POST", { text }),
+
+  /** 取消预览只释放服务端内存项；不写目标，也不代表一次保存。 */
+  cancelPreview: (previewId: string) =>
+    goalFetch<{ ok: boolean; cancelled?: boolean }>(
+      `/api/discovery/parse/${encodeURIComponent(previewId)}`,
+      "DELETE",
     ),
 };
 
