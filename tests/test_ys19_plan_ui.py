@@ -2,15 +2,22 @@
 
 真跑 Vue 组件 + Playwright，**不启后端、不连桌面端**：vite lib build 出真实产物，
 Playwright 加载后把 `api` 的 `getGoals` / `getGoalPlans` / `pausePlan` /
-`resumePlan` / `runSkill` 全部换成**契约桩**（接口形状见
-`work/legion/echo-ys19-ui.md`；Charlie R3 的 `routes_plan` 未合入时按契约桩接，
-不是真接口联调）。
+`resumePlan` / `runSkill` 全部换成桩。桩的计划形状按**真实后端**
+（`server/routes_plans.py` + `src/planner_service.py:_plan()`）抄回来，**不是**真接口联调：
+
+- 计划 = `{id, goalId, goalVersion, eventId, state, createdAt, dueAt,
+  steps[], rationale, runs}`
+- 步骤 = `{id, skill, skillVersion, jobId, after[]}`
+- `runs` = `步骤 id → 任务 id` 映射
+- 列表接口回包 = `{ok, goal_id, plans}`；暂停/继续 = `{ok, plan}`
+- 后端**没有** `cause` / `next` / `excluded_reasons`（`grep -n "excluded_reasons" src/ server/` 为空），
+  所以计划卡不显示也不编造这些字段；下一步由 `state` + `steps` / `runs` 推导。
 
 断言的是**行为**，不绑 class 名：
 
-- 计划卡六态 `ready/running/paused/done/failed/obsolete`，显示触发原因、目标版本、
-  已完成/总步数、下一步；`obsolete` 明说版本变化废弃、旧卡片为历史不能执行；
-- 无合格岗位时只显示排除原因，不显示空计划，不暗示自动放宽城市或薪资；
+- 计划卡六态 `ready/running/paused/done/failed/obsolete`，显示目标版本（`goalVersion`）、
+  已启动/总步数（按 `runs` 计）、步骤任务映射与下一步；`obsolete` 明说版本变化废弃、
+  旧卡片为历史不能执行；
 - 暂停/继续保存中禁用按钮，收到回包才更新状态；失败保留原状态与错误并可重试；
 - 切换目标后迟到的旧计划回包整包丢弃；
 - 岗位详情「查看匹配依据」点开才请求，未指定简历时提示未比较经历；
@@ -24,7 +31,7 @@ Playwright 加载后把 `api` 的 `getGoals` / `getGoalPlans` / `pausePlan` /
     YS19_SHOTS=1 python -m pytest tests/test_ys19_plan_ui.py -q -k screenshot
 
 截图：`docs/screenshots/ui-audit-2026-12-14/ys-19-plan.png` 与 `ys-18-match.png`
-（**组件级** Playwright + **契约桩**接口，非 WebView2，也不是真接口联调；build 时
+（**组件级** Playwright + **克降真实形状的桩**接口，非 WebView2，也不是真接口联调；build 时
 `BOSS_DATA_DIR` / `BOSS_APPDATA_DIR` 指向临时隔离目录，见 `bundle()`）。
 """
 import json
@@ -72,16 +79,20 @@ JOB_B = {
 
 
 def plan(state='running', **overrides):
+    """一份与 `PlannerService._plan()` 输出同形的假计划（camelCase + runs 映射）。"""
     base = {
-        'id': f'p-{state}', 'goal_id': 'g1', 'version': 2,
-        'state': state, 'cause': 'start',
+        'id': f'p-{state}', 'goalId': 'g1', 'goalVersion': 2,
+        'eventId': 'evt-start', 'state': state,
+        'createdAt': 1800000100, 'dueAt': 1800086400,
         'steps': [
-            {'seq': 1, 'skill': 'job.match', 'task_id': 't1', 'result': {'ok': True}},
-            {'seq': 2, 'skill': 'job.match', 'task_id': 't2', 'result': None},
+            {'id': 's1', 'skill': 'job.match', 'skillVersion': 1,
+             'jobId': 'job-1', 'after': []},
+            {'id': 's2', 'skill': 'job.match', 'skillVersion': 1,
+             'jobId': 'job-2', 'after': ['s1']},
         ],
-        'next': '继续匹配下一批候选岗位',
-        'excluded_reasons': [],
-        'created_at': 1800000100,
+        'rationale': '岗位位于目标城市',
+        # 只有 s1 启动过；runs 是 步骤 id → 任务 id
+        'runs': {'s1': 'task-1'},
     }
     base.update(overrides)
     return base
@@ -190,11 +201,11 @@ def page_with_plan(bundle_, *, goal_id='g1', plans=None, goals=None, queues=None
                 }
                 if (cfg && cfg.error) throw new Error(cfg.error);
                 if (cfg && cfg.no_ok) return { ok: false, error: cfg.no_ok };
-                if (Array.isArray(cfg)) return { ok: true, plans: cfg };
+                if (Array.isArray(cfg)) return { ok: true, goal_id: id, plans: cfg };
                 return {
                   ok: true,
+                  goal_id: id,
                   plans: (cfg && cfg.plans) || [],
-                  excluded_reasons: cfg && cfg.excluded_reasons,
                 };
               };
               api.pausePlan = async (id) => planOp('pause', 'pauseCalls', id);
@@ -284,8 +295,8 @@ class TestYS19PlanCard(unittest.TestCase):
         root = stack.enter_context(TemporaryDirectory())
         cls.bundle = stack.enter_context(bundle(Path(root)))
 
-    # ── 六态渲染：触发原因 / 版本 / 进度 / 下一步 ─────────────────────
-    def test_six_plan_states_render_cause_version_progress_and_next(self):
+    # ── 六态渲染：版版本 / 进度（runs）/ 下一步 / 任务映射 ─────────────
+    def test_six_plan_states_render_version_progress_and_next(self):
         labels = {
             'ready': '等待触发',
             'running': '执行中',
@@ -300,50 +311,75 @@ class TestYS19PlanCard(unittest.TestCase):
                     self.bundle,
                     plans={'g1': [plan(
                         state=state,
-                        cause='due' if state == 'ready' else 'start',
-                        version=3,
+                        goalVersion=3,
+                        eventId='evt-due',
                         steps=[
-                            {'seq': 1, 'skill': 'job.match', 'task_id': 't1',
-                             'result': {'status': 'done'}},
-                            {'seq': 2, 'skill': 'job.match', 'task_id': 't2',
-                             'result': 'failed'},
-                            {'seq': 3, 'skill': 'job.match', 'task_id': 't3',
-                             'result': None},
+                            {'id': 's1', 'skill': 'job.match', 'skillVersion': 1,
+                             'jobId': 'job-1', 'after': []},
+                            {'id': 's2', 'skill': 'job.match', 'skillVersion': 1,
+                             'jobId': 'job-2', 'after': ['s1']},
+                            {'id': 's3', 'skill': 'job.match', 'skillVersion': 1,
+                             'jobId': 'job-3', 'after': ['s2']},
                         ],
-                        next='下一步示例：继续匹配',
+                        # 只启动过 s1 → 已启动 1 / 3 步
+                        runs={'s1': 'task-1'},
                     )]},
                 ) as page:
                     card = page.inner_text('[data-testid=plan-card]')
                     self.assertIn(label, page.inner_text('[data-testid=plan-state]'))
                     self.assertIn('目标版本 v3', card)
-                    self.assertIn('首次开始' if state != 'ready' else '计划到期', card)
-                    self.assertIn('已完成 1 / 3 步', card)
-                    self.assertIn('下一步示例：继续匹配' if state != 'obsolete'
-                                  else '旧计划不再执行', card)
+                    self.assertIn('触发事件：evt-due', card)
+                    self.assertIn('已启动 1 / 3 步', card)
+                    # 任务映射来自 runs：s1 → task-1，s2 无映射
+                    self.assertIn('任务 task-1', card)
+                    self.assertEqual(
+                        page.inner_text('[data-testid=plan-step-s1]').count('已启动'), 1)
+                    self.assertIn('待执行',
+                                  page.inner_text('[data-testid=plan-step-s2]'))
+                    nxt = page.inner_text('[data-testid=plan-next]')
                     if state == 'obsolete':
+                        self.assertIn('旧计划不再执行', nxt)
                         note = page.inner_text('[data-testid=plan-obsolete-note]')
                         self.assertIn('废弃', note)
                         self.assertIn('历史', note)
                         self.assertIn('不能继续执行', note)
                         self.assertEqual(page.locator('[data-testid=plan-pause]').count(), 0)
                         self.assertEqual(page.locator('[data-testid=plan-resume]').count(), 0)
+                    else:
+                        # 下一步从真实字段推导：第一个还没启动的步骤 s2
+                        self.assertIn('job.match', nxt)
+                        self.assertIn('job-2', nxt)
+                        self.assertNotIn('job-1', nxt)
 
-    # ── 无合格岗位：显示排除原因，不显示空计划 ───────────────────────
-    def test_excluded_reasons_replace_empty_plan(self):
-        empty_plan = plan(
-            state='ready', id='p-empty', steps=[],
-            excluded_reasons=['城市不符：目标杭州 / 岗位上海', '薪资低于目标下限'],
-        )
+    # ── 后端没有 excluded_reasons：不编造排除原因，也不想象空计划 ─────
+    def test_no_fabricated_exclusion_reasons_when_backend_has_none(self):
+        empty_plan = plan(state='ready', id='p-empty', steps=[], runs={})
         with page_with_plan(self.bundle, plans={'g1': [empty_plan]}) as page:
             card = page.inner_text('[data-testid=plan-card]')
-            self.assertIn('没有合格岗位，未生成空计划', card)
-            self.assertIn('城市不符：目标杭州 / 岗位上海', card)
-            self.assertIn('薪资低于目标下限', card)
-            self.assertIn('不会自动放宽城市或薪资', card)
-            self.assertEqual(page.locator('[data-testid=plan-summary]').count(), 0)
+            # 后端 `_plan()` 不返回 excluded_reasons，不能凭空造一段排除原因
+            self.assertEqual(page.locator('[data-testid=plan-excluded]').count(), 0)
+            self.assertNotIn('没有合格岗位，未生成空计划', card)
+            self.assertNotIn('城市不符', card)
+            # 空步骤计划仍在摘要里，不显示步骤列表
+            self.assertEqual(page.locator('[data-testid=plan-summary]').count(), 1)
             self.assertEqual(page.locator('[data-testid=plan-steps]').count(), 0)
-            self.assertEqual(page.locator('[data-testid=plan-empty]').count(), 0)
-            self.assertEqual(page.locator('[data-testid=plan-pause]').count(), 0)
+            self.assertIn('已启动 0 / 0 步', card)
+            # 没有可启动步骤时明说等调度器，不编造“下一步：xxx”
+            self.assertIn('等待调度器', page.inner_text('[data-testid=plan-next]'))
+
+    def test_plans_of_other_goal_are_filtered_out(self):
+        """列表接口回包带 goal_id，计划里的 goalId 对不上当前目标就不能画。"""
+        with page_with_plan(
+            self.bundle, goal_id='g1',
+            plans={'g1': [
+                plan(state='running', id='p-other', goalId='g2',
+                     steps=[{'id': 's9', 'skill': 'job.match', 'jobId': 'job-other',
+                             'after': []}], runs={}),
+            ]},
+        ) as page:
+            self.assertIn('还没有执行计划',
+                          page.inner_text('[data-testid=plan-empty]'))
+            self.assertNotIn('job-other', page.inner_text('[data-testid=plan-card]'))
 
     # ── 暂停：保存中禁用，回执回来才切到已暂停 ───────────────────────
     def test_pause_disables_while_saving_and_updates_only_after_reply(self):
@@ -413,8 +449,10 @@ class TestYS19PlanCard(unittest.TestCase):
             goal_id='g1',
             plans={
                 'g1': 'pending',
-                'g2': [plan(state='running', id='p-g2', goal_id='g2', version=5,
-                            next='新目标计划下一步')],
+                'g2': [plan(state='running', id='p-g2', goalId='g2', goalVersion=5,
+                            steps=[{'id': 's9', 'skill': 'job.match',
+                                    'jobId': 'job-new', 'after': []}],
+                            runs={})],
             },
         ) as page:
             self.assertEqual(page.evaluate('planCalls'), ['g1'])
@@ -422,28 +460,32 @@ class TestYS19PlanCard(unittest.TestCase):
             page.wait_for_timeout(160)
             self.assertEqual(page.evaluate('planCalls'), ['g1', 'g2'])
             self.assertIn('v5', page.inner_text('[data-testid=plan-card]'))
-            self.assertIn('新目标计划下一步', page.inner_text('[data-testid=plan-card]'))
+            self.assertIn('job-new', page.inner_text('[data-testid=plan-card]'))
 
-            resolve(page, 'plans:g1', {'ok': True, 'plans': [
-                plan(state='ready', id='p-old', goal_id='g1', version=1,
-                     next='旧计划不该出现'),
+            resolve(page, 'plans:g1', {'ok': True, 'goal_id': 'g1', 'plans': [
+                plan(state='ready', id='p-old', goalId='g1', goalVersion=1,
+                     steps=[{'id': 's1', 'skill': 'job.match',
+                             'jobId': 'job-old', 'after': []}],
+                     runs={}),
             ]})
             card = page.inner_text('[data-testid=plan-card]')
             self.assertIn('v5', card)
-            self.assertNotIn('旧计划不该出现', card)
+            self.assertNotIn('job-old', card)
             self.assertNotIn('v1', card)
 
-    # ── 截图（组件级，非 WebView2；契约桩数据）────────────────────────
+    # ── 截图（组件级，非 WebView2；克降真实形状的桩数据）──────────────
     @unittest.skipUnless(os.environ.get('YS19_SHOTS') == '1',
                          'set YS19_SHOTS=1 to refresh screenshots')
     def test_ys19_plan_screenshot(self):
         running = plan(
-            state='running', id='p-shot', version=2, cause='start',
+            state='running', id='p-shot', goalVersion=2, eventId='evt-start',
             steps=[
-                {'seq': 1, 'skill': 'job.match', 'task_id': 't1', 'result': {'ok': True}},
-                {'seq': 2, 'skill': 'job.match', 'task_id': 't2', 'result': None},
+                {'id': 's1', 'skill': 'job.match', 'skillVersion': 1,
+                 'jobId': 'job-demo-1', 'after': []},
+                {'id': 's2', 'skill': 'job.match', 'skillVersion': 1,
+                 'jobId': 'job-demo-2', 'after': ['s1']},
             ],
-            next='继续匹配剩余候选岗位',
+            runs={'s1': 'task-demo-1'},
         )
         with page_with_plan(self.bundle, plans={'g1': [running]}) as page:
             SHOTS.mkdir(parents=True, exist_ok=True)

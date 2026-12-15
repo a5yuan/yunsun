@@ -1,10 +1,15 @@
 <!--
   目标计划卡（YS-19 / ADR-0020）：挂在目标卡下方，展示当前目标的执行计划。
 
+  字段以真实后端 `server/routes_plans.py` + `src/planner_service.py:_plan()` 为准：
+  `{id, goalId, goalVersion, eventId, state, createdAt, dueAt, steps[], rationale, runs}`；
+  步骤是 `{id, skill, skillVersion, jobId, after[]}`，`runs` 是 `步骤 id → 任务 id` 的映射。
+  后端**没有** `cause` / `next` / `excluded_reasons`：卡片不编造这些字段，
+  触发看 `eventId`，下一步从 `state` + `steps` / `runs` 推出来。
+
   约束：
   - 六态 `ready / running / paused / done / failed / obsolete` 各有明确说法；
-    显示触发原因、目标版本、已完成/总步数、下一步；
-  - 无合格岗位时只显示排除原因，不展示空计划，也不暗示会自动放宽城市/薪资；
+    显示目标版本（`goalVersion`）、已启动/总步数（按 `runs` 计）、下一步与任务映射；
   - `obsolete` 明说因目标版本变化废弃，旧卡片是历史，不能继续执行；
   - 暂停 / 继续请求保存中禁用按钮，失败保留原状态并可重试；
   - 切换目标后清理上一目标的计划，迟到的旧回包整包丢弃。
@@ -19,7 +24,6 @@ const props = withDefaults(defineProps<{ goalId?: string }>(), { goalId: "" });
 const goals = ref<Goal[]>([]);
 const currentGoal = ref<Goal | null>(null);
 const plan = ref<GoalPlan | null>(null);
-const excluded = ref<string[]>([]);
 
 const loading = ref(false);
 const loadError = ref("");
@@ -39,14 +43,6 @@ const STATE_LABELS: Record<string, string> = {
   obsolete: "已废弃",
 };
 
-const CAUSE_LABELS: Record<string, string> = {
-  start: "首次开始",
-  due: "计划到期",
-  feedback: "有效反馈",
-  upstream: "上游任务完成",
-  version: "目标版本变化",
-};
-
 const activeGoalId = computed(() => props.goalId || currentGoal.value?.id || "");
 
 function stateLabel(state: string | null | undefined): string {
@@ -54,63 +50,39 @@ function stateLabel(state: string | null | undefined): string {
   return STATE_LABELS[state] || state;
 }
 
-function causeLabel(cause: string | null | undefined): string {
-  if (!cause) return "未记录";
-  return CAUSE_LABELS[cause] || cause;
-}
-
-/** 排除原因可能是字符串或对象：只拼可读字段，不把对象渲染成 [object Object]。 */
-function reasonText(item: unknown): string {
-  if (item === null || item === undefined) return "";
-  if (typeof item === "string") return item.trim();
-  if (typeof item === "number" || typeof item === "boolean") return String(item);
-  if (typeof item === "object") {
-    const obj = item as Record<string, unknown>;
-    const text = obj.text || obj.reason || obj.message || obj.error;
-    if (typeof text === "string" && text.trim()) return text.trim();
-    const code = typeof obj.code === "string" ? obj.code.trim() : "";
-    const field = typeof obj.field === "string" ? obj.field.trim() : "";
-    const value = obj.value !== undefined && obj.value !== null ? String(obj.value) : "";
-    if (field || code) {
-      return [code, field, value].filter(Boolean).join(" · ");
-    }
-  }
-  try {
-    return JSON.stringify(item);
-  } catch {
-    return String(item);
-  }
-}
-
-function normalizeReasons(raw: unknown): string[] {
-  if (!raw) return [];
-  const list = Array.isArray(raw) ? raw : [raw];
-  return list.map(reasonText).filter(Boolean);
-}
-
-/** 有结果且不是 pending/running/failed 视为该步已完成。 */
-function stepDone(step: { result?: unknown }): boolean {
-  const result = step.result;
-  if (result === null || result === undefined || result === false) return false;
-  if (typeof result === "string") {
-    const t = result.trim().toLowerCase();
-    return !!t && !["pending", "running", "queued", "failed"].includes(t);
-  }
-  if (typeof result === "object") {
-    const obj = result as Record<string, unknown>;
-    const status = obj.status ?? obj.state;
-    if (typeof status === "string") {
-      const s = status.trim().toLowerCase();
-      if (["pending", "running", "queued", "failed", "error"].includes(s)) return false;
-    }
-    return true;
-  }
-  return true;
-}
-
 const steps = computed(() => plan.value?.steps || []);
-const doneCount = computed(() => steps.value.filter((s) => stepDone(s)).length);
+
+/** 步骤 ID → 任务 ID 映射（后端 runs）；没有映射 = 该步还没启动过。 */
+const runs = computed<Record<string, string>>(() => {
+  const r = plan.value?.runs;
+  return r && typeof r === "object" ? r : {};
+});
+
+function taskIdOf(stepId: string): string {
+  return runs.value[stepId] || "";
+}
+
+/** 进度按 runs 计：已启动步数 / 总步数（不是「已完成」，runs 里不记成败）。 */
+const runCount = computed(
+  () => steps.value.filter((s) => !!s.id && !!runs.value[s.id]).length,
+);
 const totalCount = computed(() => steps.value.length);
+
+/** 下一步从真实字段推导：第一个还没启动的步骤；否则看状态。 */
+const nextText = computed(() => {
+  const p = plan.value;
+  if (!p) return "";
+  if (p.state === "obsolete") return "旧计划不再执行。";
+  const pending = steps.value.find((s) => !!s.id && !runs.value[s.id]);
+  if (pending) {
+    const job = pending.jobId ? ` · 岗位 ${pending.jobId}` : "";
+    return `${pending.skill}${job}`;
+  }
+  if (p.state === "done") return "计划已完成。";
+  if (p.state === "failed") return "请处理失败步骤或转手动复核。";
+  if (p.state === "paused") return "计划已暂停，继续后从下一步接着跑。";
+  return "等待调度器安排。";
+});
 
 const canPause = computed(
   () => !!plan.value && (plan.value.state === "ready" || plan.value.state === "running"),
@@ -120,12 +92,15 @@ const isObsolete = computed(() => plan.value?.state === "obsolete");
 
 function clearPlanState() {
   plan.value = null;
-  excluded.value = [];
   loadError.value = "";
   actionError.value = "";
   retryAction.value = null;
   busy.value = false;
   actionToken += 1;
+}
+
+function planGoalId(p: GoalPlan): string {
+  return String(p.goalId || (p as Record<string, unknown>).goal_id || "");
 }
 
 async function loadForGoal(goalId?: string) {
@@ -134,7 +109,6 @@ async function loadForGoal(goalId?: string) {
   const requestedGoal = goalId || props.goalId || "";
   loading.value = true;
   plan.value = null;
-  excluded.value = [];
   loadError.value = "";
   actionError.value = "";
   retryAction.value = null;
@@ -163,7 +137,10 @@ async function loadForGoal(goalId?: string) {
     if (!res || res.ok === false) {
       throw new Error((res && res.error) || "计划读取失败");
     }
-    const plans = (res.plans || []).filter((p) => !p.goal_id || p.goal_id === gid);
+    const plans = (res.plans || []).filter((p) => {
+      const pg = planGoalId(p);
+      return !pg || pg === gid;
+    });
     const active = plans.find((p) =>
       ["ready", "running", "paused"].includes(p.state),
     );
@@ -171,24 +148,12 @@ async function loadForGoal(goalId?: string) {
       active ||
       plans
         .slice()
-        .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))[0] ||
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))[0] ||
       null;
-
-    const reasons = normalizeReasons(
-      res.excluded_reasons ?? chosen?.excluded_reasons ?? [],
-    );
-    excluded.value = reasons;
-
-    // 无合格岗位：只展示排除原因，不显示空计划（零步计划没有可执行内容）。
-    if (chosen && reasons.length > 0 && !(chosen.steps || []).length) {
-      plan.value = null;
-      return;
-    }
     plan.value = chosen;
   } catch (e) {
     if (token !== loadToken) return;
     plan.value = null;
-    excluded.value = [];
     loadError.value = `计划读取失败：${e instanceof Error ? e.message : String(e)}`;
   } finally {
     if (token === loadToken) loading.value = false;
@@ -296,13 +261,17 @@ defineExpose({ loadForGoal, retry });
             {{ stateLabel(plan.state) }}
           </span>
           <span class="text-xs text-fg-muted" data-testid="plan-version">
-            目标版本 v{{ plan.version }}
+            目标版本 v{{ plan.goalVersion }}
           </span>
-          <span class="text-xs text-fg-muted" data-testid="plan-cause">
-            触发原因：{{ causeLabel(plan.cause) }}
+          <span
+            v-if="plan.eventId"
+            class="text-xs text-fg-muted"
+            data-testid="plan-event"
+          >
+            触发事件：{{ plan.eventId }}
           </span>
           <span class="text-xs text-fg-muted" data-testid="plan-progress">
-            已完成 {{ doneCount }} / {{ totalCount }} 步
+            已启动 {{ runCount }} / {{ totalCount }} 步
           </span>
           <span class="flex-1" />
           <GlassButton
@@ -336,11 +305,7 @@ defineExpose({ loadForGoal, retry });
         </p>
 
         <p class="text-xs text-fg-muted" data-testid="plan-next">
-          <template v-if="isObsolete">下一步：旧计划不再执行。</template>
-          <template v-else-if="plan.next">下一步：{{ plan.next }}</template>
-          <template v-else-if="plan.state === 'done'">下一步：计划已完成。</template>
-          <template v-else-if="plan.state === 'failed'">下一步：请处理失败步骤或转手动复核。</template>
-          <template v-else>下一步：等待调度器安排。</template>
+          下一步：{{ nextText }}
         </p>
 
         <ul
@@ -349,21 +314,32 @@ defineExpose({ loadForGoal, retry });
           data-testid="plan-steps"
         >
           <li
-            v-for="step in steps"
-            :key="step.seq"
+            v-for="(step, idx) in steps"
+            :key="step.id || idx"
             class="flex items-center gap-2 flex-wrap"
-            :data-testid="`plan-step-${step.seq}`"
+            :data-testid="`plan-step-${step.id || idx}`"
           >
-            <span class="text-fg-subtle">#{{ step.seq }}</span>
+            <span class="text-fg-subtle">#{{ idx + 1 }}</span>
             <span class="font-medium text-fg">{{ step.skill }}</span>
-            <span v-if="step.task_id" class="text-fg-subtle">任务 {{ step.task_id }}</span>
+            <span v-if="step.jobId" class="text-fg-subtle">岗位 {{ step.jobId }}</span>
+            <span v-if="taskIdOf(step.id)" class="text-fg-subtle">
+              任务 {{ taskIdOf(step.id) }}
+            </span>
             <span
               class="text-[11px] px-1.5 py-0.5 rounded-full bg-bg-raised text-fg-muted"
             >
-              {{ stepDone(step) ? "已完成" : "待执行" }}
+              {{ taskIdOf(step.id) ? "已启动" : "待执行" }}
             </span>
           </li>
         </ul>
+
+        <p
+          v-if="plan.rationale"
+          class="text-[11px] text-fg-subtle"
+          data-testid="plan-rationale"
+        >
+          计划理由：{{ plan.rationale }}
+        </p>
 
         <p
           v-if="actionError"
@@ -384,22 +360,6 @@ defineExpose({ loadForGoal, retry });
           {{ retryAction === "pause" ? "重试暂停" : "重试继续" }}
         </GlassButton>
       </template>
-
-      <div
-        v-else-if="excluded.length"
-        class="rounded-xl border border-border bg-bg-raised/40 p-3 flex flex-col gap-1.5"
-        data-testid="plan-excluded"
-      >
-        <h3 class="text-xs font-semibold text-fg">没有合格岗位，未生成空计划</h3>
-        <ul class="text-xs text-fg-muted list-disc pl-4 grid gap-1">
-          <li v-for="(reason, idx) in excluded" :key="`excl-${idx}`">
-            {{ reason }}
-          </li>
-        </ul>
-        <p class="text-[11px] text-fg-subtle">
-          不会自动放宽城市或薪资；调整目标硬条件后按新版本重新匹配。
-        </p>
-      </div>
 
       <p v-else class="text-xs text-fg-muted" data-testid="plan-empty">
         还没有执行计划：首次开始、计划到期、有效反馈或上游任务完成时由调度器生成。

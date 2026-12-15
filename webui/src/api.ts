@@ -943,6 +943,10 @@ export interface PreferencesLearningResult {
 }
 
 // ---- 目标计划（YS-19）----
+// 形状以 `server/routes_plans.py` + `src/planner_service.py:_plan()` 为准：
+// 计划 = {id, goalId, goalVersion, eventId, state, createdAt, dueAt, steps[], rationale, runs}
+// 步骤 = {id, skill, skillVersion, jobId, after[]}；`runs` 是 步骤 id → 任务 id 的映射。
+// 后端**没有** `cause` / `next` / `excluded_reasons`，前端不得编造。
 
 export type PlanState =
   | "ready"
@@ -953,31 +957,36 @@ export type PlanState =
   | "obsolete";
 
 export interface PlanStep {
-  seq: number;
+  /** 步骤 ID；依赖（after）与 runs 映射都以它为准 */
+  id: string;
   skill: string;
-  task_id?: string | null;
-  /** 已有结果 = 该步完成；null / 缺省仍是待执行 */
-  result?: unknown;
+  skillVersion?: number;
+  /** 步骤指向的候选岗位 */
+  jobId?: string;
+  /** 依赖的前置步骤 ID */
+  after?: string[];
 }
 
 export interface GoalPlan {
   id: string;
-  goal_id: string;
-  version: number;
+  goalId: string;
+  goalVersion: number;
+  eventId?: string;
   state: PlanState;
-  cause: string;
+  /** 步骤 id → 任务 id；有映射说明该步已启动（不等于成功） */
+  runs: Record<string, string>;
   steps: PlanStep[];
-  next?: string | null;
-  excluded_reasons?: Array<string | Record<string, unknown>>;
-  created_at: number;
+  rationale?: string | null;
+  createdAt: number;
+  dueAt?: number;
   [k: string]: unknown;
 }
 
 export interface GoalPlansResult {
   ok: boolean;
+  /** 路由回包里的目标 id 是 snake_case */
+  goal_id?: string;
   plans?: GoalPlan[];
-  /** 无合格岗位时的排除原因（可能挂在响应上，也可能挂在单个计划上） */
-  excluded_reasons?: Array<string | Record<string, unknown>>;
   code?: string;
   error?: string;
 }
