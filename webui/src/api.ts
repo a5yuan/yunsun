@@ -262,6 +262,22 @@ async function jsonFetch<T>(url: string, options?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** FastAPI 校验失败只展示字段与原因，不回显 input / ctx。 */
+function validationReason(detail: unknown): string {
+  if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail)) return "";
+  const labels: Record<string, string> = {
+    experience: "经验", degrees: "学历", city: "城市", query: "关键词",
+    min_monthly_cny: "最低月薪", platforms: "来源",
+  };
+  return detail.flatMap((issue) => {
+    if (!Array.isArray(issue?.loc) || typeof issue.msg !== "string") return [];
+    const field = issue.loc.filter((part: unknown) => part !== "body").join(".");
+    const reason = issue.type === "list_type" ? "应为列表，请重新选择" : issue.msg;
+    return [(labels[field] || field || "请求参数") + "：" + reason];
+  }).join("；");
+}
+
 /**
  * 同 jsonFetch，但失败时把后端的 `error` / `detail` 原文当成异常消息抛出来。
  * 保存 AI 配置要用：400 的「请先确认隐私说明」得让用户看见，不能只剩 `400 Bad Request`。
@@ -271,7 +287,7 @@ async function jsonFetchWithReason<T>(url: string, options?: RequestInit): Promi
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const reason =
-      (data && (data.error || (typeof data.detail === "string" ? data.detail : ""))) ||
+      (typeof data?.error === "string" && data.error) || validationReason(data?.detail) ||
       `${res.status} ${res.statusText}`;
     throw new Error(String(reason));
   }
@@ -1566,8 +1582,9 @@ export interface DiscoverySource {
   error?: string | null;
   /** 手动路线提示（manual_required 时给用户看的那句话） */
   message?: string | null;
-  /** 本次任务关联的来源结果（GET 才有） */
-  items?: Job[];
+  /** POST 返回摘要；GET 另有本次来源明细。 */
+  result_count?: number;
+  results?: Job[];
 }
 
 export interface DiscoverySearchResponse {
@@ -1589,8 +1606,8 @@ export interface DiscoveryConditions {
   platforms: string[];
   /** 薪资下限，元/月；null / 缺省表示不限 */
   min_monthly_cny?: number | null;
-  experience?: string | null;
-  degree?: string | null;
+  experience: string[];
+  degrees: string[];
 }
 
 export const discoveryApi = {
@@ -1601,7 +1618,7 @@ export const discoveryApi = {
       body: JSON.stringify(conditions),
     }),
 
-  /** 读本次任务的逐来源状态（可能含 items）；换关键词后旧 id 的回包要丢掉。 */
+  /** 读本次任务的逐来源状态（含 results）；换关键词后旧 id 的回包要丢掉。 */
   status: (searchId: string) =>
     jsonFetchWithReason<DiscoverySearchResponse>(
       `/api/discovery/search/${encodeURIComponent(searchId)}`

@@ -33,6 +33,9 @@ import { useEngine } from "@/stores/engine";
 const engine = useEngine();
 
 const mode = ref<"new" | "existing">("new");
+// ResultTable 属于当前平台的采集文件，不属于 discovery 的 search_id。
+// 编辑或发起检索后收起；用户仍可显式展开，保留文件、筛选和读取状态。
+const showSnapshot = ref(true);
 
 const ENTRY_CLASS =
   "rounded-lg border px-3 py-1.5 text-xs transition-colors disabled:opacity-50";
@@ -246,7 +249,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
 </script>
 
 <template>
-  <div class="h-full w-full p-4 min-h-0 flex flex-col gap-2">
+  <div class="h-full w-full p-4 min-h-0 flex flex-col gap-2 overflow-y-auto">
     <!-- 两个同级入口：找新岗位 / 查已有岗位 -->
     <div class="flex items-center gap-2 shrink-0" role="tablist" data-testid="jobs-entries">
       <button
@@ -274,7 +277,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
       </p>
     </div>
 
-    <DiscoveryPanel v-if="mode === 'new'" />
+    <DiscoveryPanel v-if="mode === 'new'" @editing="showSnapshot = false" />
 
     <!-- 查已有岗位：本地库检索（YS-24）-->
     <section v-else data-testid="library-panel" class="flex-1 min-h-0 flex flex-col gap-2">
@@ -460,14 +463,17 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
       />
     </section>
 
-    <p
-      data-testid="jobs-detail-blocked"
-      class="text-[11px] text-fg-subtle shrink-0"
+    <button
+      v-if="mode === 'new'"
+      type="button"
+      data-testid="jobs-snapshot-toggle"
+      class="shrink-0 border-t border-bg-border pt-2 text-left text-xs text-fg-muted"
+      :aria-expanded="showSnapshot"
+      @click="showSnapshot = !showSnapshot"
     >
-      找新岗位的结果表仍是本地快照视图（点行不发请求）；查已有岗位点行读 /api/library/jobs/{id}/detail，返回按 data-job-key 丢弃迟到回包
-    </p>
-    <!-- 旧结果表只服务「找新岗位」；「查已有岗位」有自己的列表，不能同时挂空态 -->
-    <div v-show="mode === 'new'" class="flex-1 min-h-0 flex flex-col">
+      {{ showSnapshot ? '收起' : '查看' }} {{ platformName(engine.params.site) }} 的历史采集文件（不是本次检索结果）
+    </button>
+    <div v-show="mode === 'new' && showSnapshot" class="flex-1 min-h-0 flex flex-col">
       <ResultTable />
     </div>
   </div>

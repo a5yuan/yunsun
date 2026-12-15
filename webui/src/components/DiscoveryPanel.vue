@@ -13,15 +13,18 @@
  * 来源不支持的硬条件逐项列在该来源名下（`unsupported` / 能力位为 false），
  * 不静默丢弃；来源没声明能力位就标「待核实」，不替它猜「支持」。
  *
- * 手动路线（小红书这类）：不自动发起搜索，只提示「先在浏览器选好岗位列表，
- * 本次只读取当前页」，后端回 `manual_required`。
+ * manual_required：仅由用户点击带入操作页，手动确认开始。
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { discoveryApi, type DiscoveryConditions, type DiscoverySource, type DiscoveryStatus } from "@/api";
 import { useEngine } from "@/stores/engine";
 import NlSearchBar from "@/components/NlSearchBar.vue";
+import { useNav } from "@/composables/useNav";
+import { DEGREE_MAPPING, EXPERIENCE_MAPPING } from "@/utils/searchFilters";
 
+const emit = defineEmits<{ (event: "editing"): void }>();
 const engine = useEngine();
+const { setPage } = useNav();
 
 /** 条件归属：平台筛选取自平台自己的能力位，本地过滤是采集后本地做。 */
 type ConditionKey = "query" | "city" | "min_monthly_cny" | "experience" | "degree";
@@ -35,7 +38,7 @@ const HARD_CAPS: { key: ConditionKey; label: string; cap: CapKey }[] = [
 ];
 
 const DEGREES = ["不限", "大专", "本科", "硕士", "博士"];
-const EXPERIENCES = ["不限", "应届", "1-3年", "3-5年", "5-10年"];
+const EXPERIENCES = ["不限", "应届生", "1-3年", "3-5年", "5-10年"];
 const SALARY_STEPS = [
   { label: "不限", value: null },
   { label: "10K 以上", value: 10000 },
@@ -52,25 +55,41 @@ const degree = ref("不限");
 const advancedOpen = ref(false);
 
 const allPlatforms = computed(() => engine.platforms || []);
-const selected = ref<string[]>(allPlatforms.value.map((p) => p.name));
-// 平台列表是异步读回来的：首帧为空，读到了再默认全选（用户已经动过就不覆盖）
-watch(allPlatforms, (list, prev) => {
-  if (prev.length === 0 && list.length) {
-    if (!selected.value.length) selected.value = list.map((p) => p.name);
-  }
-});
+// 顶栏切换工作平台时重置来源；只有用户主动加选才跨平台检索。
+const activeSource = computed(() =>
+  allPlatforms.value.find(p => p.name === engine.params.site)?.name || allPlatforms.value[0]?.name,
+);
+const selected = ref<string[]>([]);
+watch([activeSource, () => engine.params.query, () => engine.params.city_name],
+  ([site, q, c], [prev, oldQ, oldC]) => {
+    if (site !== prev) {
+      // 表单主动切换的来源已经同步，保留本次手填条件。
+      if (selected.value.length === 1 && selected.value[0] === site) return;
+      selected.value = site ? [site] : [];
+      minMonthly.value = null;
+      experience.value = degree.value = "不限";
+    }
+    // 首次加载参数可能晚于平台列表，不能覆盖已编辑的草稿。
+    if (site !== prev || query.value === (oldQ || "")) query.value = q || "";
+    if (site !== prev || city.value === (oldC || "")) city.value = c || "";
+  }, { immediate: true });
 
 function togglePlatform(name: string) {
-  selected.value = selected.value.includes(name)
+  emit("editing");
+  const next = selected.value.includes(name)
     ? selected.value.filter((n) => n !== name)
     : [...selected.value, name];
+  // 从多来源收窄到另一个平台时同步顶栏，保留手填条件。
+  if (next.length === 1 && next[0] !== engine.params.site) {
+    engine.selectPlatform(next[0]);
+  }
+  selected.value = next;
 }
 
 const selectedMeta = computed(() => allPlatforms.value.filter((p) => selected.value.includes(p.name)));
 
 function capOf(platform: string, cap: CapKey): boolean | null | undefined {
-  const p = allPlatforms.value.find((x) => x.name === platform) as any;
-  return p ? p[cap] : undefined;
+  return allPlatforms.value.find((x) => x.name === platform)?.[cap];
 }
 
 /** 能力位缺省：`undefined`（后端没这个键）和 `null`（JSON 显式空）都算没声明。 */
@@ -140,6 +159,7 @@ function stopPoll() {
 
 /** 条件变了 = 上一轮结果整体作废（清空 + 明说，不留下半截混着看）。 */
 function invalidateFromConditions() {
+  error.value = "";
   if (!searchId.value && !busy.value && !sources.value.length) return;
   seq += 1;
   stopPoll();
@@ -156,11 +176,11 @@ watch(selected, invalidateFromConditions, { deep: true });
 function conditions(): DiscoveryConditions {
   return {
     query: query.value.trim(),
-    city: city.value.trim(),
+    city: city.value.trim() === "不限" ? "" : city.value.trim(),
     platforms: [...selected.value],
     min_monthly_cny: minMonthly.value,
-    experience: experience.value === "不限" ? null : experience.value,
-    degree: degree.value === "不限" ? null : degree.value,
+    experience: experience.value === "不限" ? [] : [experience.value],
+    degrees: degree.value === "不限" ? [] : [degree.value],
   };
 }
 
@@ -180,13 +200,52 @@ async function applyAndSearch(c: {
   city.value = c.city;
   minMonthly.value = c.min_monthly_cny;
   await nextTick();
-  if (c.exclusions.length) {
-    notice.value = `排除项 ${c.exclusions.join("、")} 已记录：本轮检索不会自动套用，请在结果里逐条核对`;
-  }
   await start();
+  if (c.exclusions.length && searchId.value) {
+    notice.value = `排除项 ${c.exclusions.join("、")} 不会自动套用，请在结果里逐条核对`;
+  }
+}
+
+// 只编辑被点击平台的运行参数。已有表单以 K/月、城市编码和多选编码为准。
+function openOperation(source: DiscoverySource) {
+  const site = source.platform;
+  const platform = selectedMeta.value.find(p => p.name === site);
+  if (!platform || !searchId.value || source.status !== "manual_required") return;
+  if (engine.taskFor(site)?.running || engine.starting[site]) {
+    error.value = `${platform.display_name} 正在运行，请结束后再带入条件`;
+    return;
+  }
+  const c = conditions();
+  const supports = (cap: CapKey, key: string) => platform[cap] !== false && !source.unsupported?.includes(key);
+  const cityName = supports("supports_city", "city") ? c.city : "";
+  const match = engine.cities.find(item => item.label === cityName);
+  if (cityName && !match) {
+    error.value = `城市列表中没有「${cityName}」，请核对城市名或清空城市再试`;
+    return;
+  }
+  const salary = supports("supports_salary", "min_monthly_cny") ? c.min_monthly_cny : null;
+  if (salary && salary % 1000 !== 0) {
+    error.value = "操作页按整 K 填写薪资，请先在薪资筛选中选择档位";
+    return;
+  }
+  engine.selectPlatform(site);
+  Object.assign(engine.params, {
+    keyword_search: true,
+    query: c.query,
+    city_name: match?.label ?? null,
+    city_code: match?.value ?? null,
+    salary_min: salary ? salary / 1000 : null,
+    salary_max: null,
+    salary_fuzzy: false,
+    job_type: "",
+    degrees: supports("supports_degree", "degrees") ? c.degrees.map(d => DEGREE_MAPPING[d]) : [],
+    experience: supports("supports_experience", "experience") ? c.experience.map(e => EXPERIENCE_MAPPING[e]) : [],
+  });
+  setPage("operation");
 }
 
 async function start() {
+  emit("editing");
   error.value = "";
   notice.value = "";
   if (!query.value.trim()) {
@@ -222,11 +281,13 @@ function poll(gen: number, id: string) {
     timer = null;
     try {
       const r = await discoveryApi.status(id);
-      if (gen !== seq || id !== searchId.value) return; // 旧 search_id 的轮询回包：丢
+      if (gen !== seq || id !== searchId.value || r.search_id !== id) return; // 旧 search_id 的轮询回包：丢
       sources.value = r.sources || [];
       if (needsPoll(sources.value)) poll(gen, id);
-    } catch {
-      if (gen === seq && id === searchId.value) poll(gen, id);
+    } catch (e) {
+      if (gen === seq && id === searchId.value) {
+        error.value = `读取检索进度失败：${e instanceof Error ? e.message : String(e)}`;
+      }
     }
   }, 1200);
 }
@@ -304,16 +365,17 @@ const STATUS_TONE: Record<DiscoveryStatus, string> = {
   cancelled: "text-fg-subtle border-bg-border",
 };
 
-const MANUAL_HINT = "先在浏览器选好岗位列表，本次只读取当前页";
 const displayName = (name: string) =>
   allPlatforms.value.find((p) => p.name === name)?.display_name || name;
-const itemsCount = (s: DiscoverySource) => (s.items ? s.items.length : null);
+const itemsCount = (s: DiscoverySource) => s.result_count ?? s.results?.length ?? null;
 </script>
 
 <template>
-  <section class="shrink-0 flex flex-col gap-2" data-testid="discovery-panel">
+  <section class="shrink-0 flex flex-col gap-2" data-testid="discovery-panel" @input="emit('editing')">
+    <p class="text-xs text-fg-muted">直接填写下方关键词即可检索，无需解析。来源默认跟随顶部平台，可加选多个来源。</p>
     <!-- YS-25：一句话描述 → 可编辑预览 → 「搜索」/「保存目标」两个独立按钮 -->
     <NlSearchBar
+      :key="activeSource"
       :platforms="selected"
       :platform="selected[0] || ''"
       @search="applyAndSearch"
@@ -382,7 +444,7 @@ const itemsCount = (s: DiscoverySource) => (s.items ? s.items.length : null);
         {{ busy ? "检索中…" : "开始找新岗位" }}
       </button>
       <button
-        v-if="searchId"
+        v-if="searchId && needsPoll(sources)"
         type="button"
         data-testid="discovery-cancel"
         class="rounded-lg border border-bg-border px-2 py-1 text-[11px] text-fg-muted hover:text-fg"
@@ -471,11 +533,17 @@ const itemsCount = (s: DiscoverySource) => (s.items ? s.items.length : null);
           </span>
         </div>
         <p v-if="s.status === 'ok'" data-field="count" class="mt-1 text-[11px] text-fg-subtle">
-          {{ itemsCount(s) === null ? "已返回，条数待结果表确认" : `本次 ${itemsCount(s)} 条` }}
+          {{ itemsCount(s) === null ? "本次检索已完成" : `本次 ${itemsCount(s)} 条` }}
         </p>
-        <p v-else-if="s.status === 'manual_required'" data-field="manual" class="mt-1 text-[11px] text-fg-muted">
-          {{ s.message || MANUAL_HINT }}
-        </p>
+        <div v-else-if="s.status === 'manual_required'" data-field="manual" class="mt-1 text-[11px] text-fg-muted">
+          <p>尚未开始。可将支持的条件带到操作页，核对后再点「启动助手」。</p>
+          <button
+            type="button"
+            :data-manual="s.platform"
+            class="mt-2 rounded-lg border border-brand px-2 py-1 text-brand"
+            @click="openOperation(s)"
+          >去操作页确认 · {{ displayName(s.platform) }} 关键词搜索</button>
+        </div>
         <p v-else-if="s.status === 'failed' || s.status === 'login_required'" data-field="reason" class="mt-1 text-[11px] text-fg-muted">
           {{ s.error || (s.status === "login_required" ? "这个来源还没登录，其他来源不受影响" : "这个来源失败了，其他来源不受影响") }}
         </p>

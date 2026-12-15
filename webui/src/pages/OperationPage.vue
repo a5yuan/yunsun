@@ -6,7 +6,7 @@
  * 可折叠；右侧上方是运行控制条，下方是实时日志。
  */
 import { useNav } from "@/composables/useNav";
-import { onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 import ConfigPanel from "@/components/ConfigPanel.vue";
 import CollapsedConfigPanel from "@/components/CollapsedConfigPanel.vue";
 import ControlBar from "@/components/ControlBar.vue";
@@ -16,34 +16,43 @@ import PlanCard from "@/components/PlanCard.vue";
 import PreferencesPanel from "@/components/PreferencesPanel.vue";
 import LogConsole from "@/components/LogConsole.vue";
 
+const views = { manual: "手动操作", goal: "求职目标" };
+const view = ref<keyof typeof views>("manual");
 const configCollapsed = ref(false);
-watch(useNav().activePage, (page, previous) => {
-  if (page === "operation" && previous === "jobs") configCollapsed.value = false;
+const { activePage } = useNav();
+
+function showManual() {
+  view.value = "manual";
+  configCollapsed.value = false;
+}
+
+watch(activePage, (page, previous) => {
+  if (page === "operation" && previous === "jobs") showManual();
 });
-const leftPanelWidth = ref(0);
+
+// 默认比例由 CSS 在可见时计算，隐藏挂载不会把 0px 记成面板宽度。
+const split = ref<HTMLElement | null>(null);
+const leftPanelWidth = ref<number>();
 
 let isDragging = false;
 let dragStartX = 0;
 let dragStartWidth = 0;
 
 const onDragStart = (e: MouseEvent) => {
+  const width = split.value?.offsetWidth;
+  if (!width) return;
   isDragging = true;
   dragStartX = e.clientX;
-  dragStartWidth = leftPanelWidth.value;
+  dragStartWidth = configPanel.value?.offsetWidth ?? 0;
   document.addEventListener("mousemove", onDragMove);
   document.addEventListener("mouseup", onDragEnd);
 };
 
 const onDragMove = (e: MouseEvent) => {
-  if (!isDragging) return;
-  const container = document.getElementById("op-split-container");
-  if (!container) return;
-  const containerWidth = container.offsetWidth;
-  const delta = e.clientX - dragStartX;
-  const newWidth = dragStartWidth + delta;
-  const minPx = Math.round(containerWidth * 0.10);
-  const maxPx = Math.round(containerWidth * 0.50);
-  leftPanelWidth.value = Math.max(minPx, Math.min(maxPx, newWidth));
+  const width = split.value?.clientWidth;
+  if (!isDragging || !width) return;
+  const ratio = (dragStartWidth + e.clientX - dragStartX) / width;
+  leftPanelWidth.value = Math.max(10, Math.min(50, ratio * 100));
 };
 
 const onDragEnd = () => {
@@ -52,46 +61,57 @@ const onDragEnd = () => {
   document.removeEventListener("mouseup", onDragEnd);
 };
 
-const getDefaultWidthPx = () => {
-  const w = window.innerWidth;
-  const pct = w < 1024 ? 38 : w < 1280 ? 32 : 28;
-  return Math.round(
-    ((document.getElementById("op-split-container")?.offsetWidth ?? window.innerWidth) * pct) / 100,
-  );
-};
-
-const onCollapse = () => {
-  configCollapsed.value = true;
-};
-
-const onExpand = () => {
-  configCollapsed.value = false;
-};
-
-onMounted(() => {
-  leftPanelWidth.value = getDefaultWidthPx();
-});
+const configPanel = ref<HTMLElement | null>(null);
+onBeforeUnmount(onDragEnd);
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col min-h-0">
-    <!-- 目标卡片（YS-10）：不新增导航页，放在操作页顶部 -->
-    <GoalCard class="mx-4 mt-4" />
-    <!-- 目标计划（YS-19）：挂在目标卡片下方，展示六态与暂停/继续 -->
-    <!-- 求职策略三档（YS-28）：挂在目标卡下方，随目标版本生效 -->
-    <StrategyPanel class="mx-4 mt-3" />
-    <PlanCard class="mx-4 mt-3" />
-    <!-- 目标偏好（YS-17）：挂在目标卡片所在的操作页，不新增导航页 -->
-    <PreferencesPanel class="mx-4 mt-3" />
+  <div class="flex h-full w-full flex-col min-h-0 overflow-hidden p-4 gap-3">
+    <div class="flex shrink-0 items-center justify-between gap-2">
+      <div role="group" aria-label="操作视图" class="flex rounded-lg bg-bg-raised p-1 gap-1">
+        <button
+          v-for="(label, key) in views"
+          :key="key"
+          type="button"
+          :aria-pressed="view === key"
+          class="rounded-md px-3 py-1.5 text-sm font-medium focus-visible:ring-2 focus-visible:ring-brand"
+          :class="view === key ? 'bg-brand/15 text-brand' : 'text-fg-muted hover:text-fg'"
+          @click="key === 'manual' ? showManual() : (view = key)"
+        >
+          {{ label }}
+        </button>
+      </div>
+      <button
+        v-if="view === 'goal'"
+        type="button"
+        class="rounded-md px-3 py-2 text-sm text-brand hover:bg-brand/10 focus-visible:ring-2 focus-visible:ring-brand"
+        @click="showManual"
+      >
+        ← 返回手动操作
+      </button>
+    </div>
 
-    <div id="op-split-container" class="flex flex-1 w-full p-4 gap-4 min-h-0">
+    <!-- 保持挂载：目标事件、编辑草稿和运行日志不随视图切换重置。 -->
+    <section
+      v-show="view === 'goal'"
+      aria-label="求职目标"
+      class="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 pb-2"
+    >
+      <GoalCard />
+      <StrategyPanel />
+      <PlanCard />
+      <PreferencesPanel />
+    </section>
+
+    <div v-show="view === 'manual'" id="op-split-container" ref="split" class="flex flex-1 w-full gap-4 min-h-0">
       <!-- 左侧配置面板 -->
       <div
-        :style="{ flex: `0 0 ${configCollapsed ? '4%' : leftPanelWidth + 'px'}` }"
-        class="flex flex-col overflow-hidden min-h-0"
+        ref="configPanel"
+        :style="{ flexBasis: configCollapsed ? '4%' : leftPanelWidth ? leftPanelWidth + '%' : undefined }"
+        class="flex flex-col shrink-0 basis-[38%] lg:basis-[32%] xl:basis-[28%] overflow-hidden min-h-0"
       >
-        <ConfigPanel v-show="!configCollapsed" class="h-full" @collapse="onCollapse" />
-        <CollapsedConfigPanel v-show="configCollapsed" class="h-full" @expand="onExpand" />
+        <ConfigPanel v-show="!configCollapsed" class="h-full" @collapse="configCollapsed = true" />
+        <CollapsedConfigPanel v-show="configCollapsed" class="h-full" @expand="showManual" />
       </div>
 
       <!-- 拖拽手柄 -->

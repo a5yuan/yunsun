@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- 修复找新岗位手填经验、学历时的请求格式；解析可选，来源默认跟随当前平台。区分历史文件与本次检索，需手动时可带入操作页确认关键词搜索。
+
 ## [0.4.0] - 2026-12-11
 
 **主界面大改版：从「单页 + 平台标签」改成「左侧悬浮导航 + 分页」。** 功能拆成 5 个独立页，

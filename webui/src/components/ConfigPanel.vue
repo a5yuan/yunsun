@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useEngine } from "@/stores/engine";
+import { DEGREE_MAPPING, EXPERIENCE_MAPPING } from "@/utils/searchFilters";
 import { GlassSelect, GlassCheckbox, GlassToggle, GlassMultiSelect, GlassDialog, GlassButton } from "@/ui";
 
 defineEmits<{
@@ -142,16 +143,7 @@ const JOB_TYPE_OPTIONS = [
   { label: "实习", value: "1902" },
 ];
 
-const DEGREE_OPTIONS = ["初中及以下", "中专/中技", "高中", "大专", "本科", "硕士", "博士"];
-const DEGREE_MAPPING: Record<string, string> = {
-  "初中及以下": "209",
-  "中专/中技": "208",
-  "高中": "206",
-  "大专": "202",
-  "本科": "203",
-  "硕士": "204",
-  "博士": "205"
-};
+const DEGREE_OPTIONS = Object.keys(DEGREE_MAPPING);
 
 const selectedDegrees = computed({
   get() {
@@ -170,17 +162,7 @@ const selectedDegrees = computed({
   }
 });
 
-const EXPERIENCE_OPTIONS = ["在校生", "应届生", "经验不限", "1年以内", "1-3年", "3-5年", "5-10年", "10年以上"];
-const EXPERIENCE_MAPPING: Record<string, string> = {
-  "在校生": "108",
-  "应届生": "102",
-  "经验不限": "101",
-  "1年以内": "103",
-  "1-3年": "104",
-  "3-5年": "105",
-  "5-10年": "106",
-  "10年以上": "107"
-};
+const EXPERIENCE_OPTIONS = Object.keys(EXPERIENCE_MAPPING);
 
 const selectedExperience = computed({
   get() {
@@ -201,6 +183,14 @@ const selectedExperience = computed({
 
 // 从 engine.params 同步到下拉框当前值
 const salaryRangeValue = ref("0-0");
+// 找新岗位可带入单边下限，不能把已生效的值显示为「不限」。
+const salaryOptions = computed(() => {
+  const value = salaryRangeValue.value;
+  if (!engine.params.salary_min || engine.params.salary_max || SALARY_RANGE_OPTIONS.some(o => o.value === value)) {
+    return SALARY_RANGE_OPTIONS;
+  }
+  return [...SALARY_RANGE_OPTIONS, { label: engine.params.salary_min + "K 以上", value }];
+});
 function syncSalaryFromParams() {
   const min = engine.params.salary_min ?? 0;
   const max = engine.params.salary_max ?? 0;
@@ -375,7 +365,7 @@ async function confirmReset() {
       <label class="field-label">薪资范围 (K/月，可选)</label>
       <GlassSelect
         :model-value="salaryRangeValue"
-        :options="SALARY_RANGE_OPTIONS"
+        :options="salaryOptions"
         placeholder="不限"
         :disabled="engine.selectedRunning"
         @update:model-value="(v) => (salaryRangeValue = v)"

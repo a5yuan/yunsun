@@ -85,6 +85,12 @@ async function parse() {
   try {
     const res = await nlApi.parse(raw);
     // 模型不可用也是 ok:true —— 按 status 判定，不按 ok 判定
+    if ([res?.reason, res?.error, res?.code].includes("UNAUTHORIZED")) {
+      preview.value = null;
+      fellBack.value = true;
+      errorText.value = "一句话解析未获授权，不影响手填检索。";
+      return;
+    }
     if (!res || res.ok === false) {
       preview.value = null;
       fellBack.value = true;
@@ -205,7 +211,7 @@ async function cancel() {
   <div class="flex flex-col gap-2 rounded-xl border border-bg-border bg-bg-raised/40 px-3 py-2" data-testid="nl-bar">
     <div class="flex flex-wrap items-center gap-2">
       <label class="flex flex-1 min-w-[220px] flex-col gap-1">
-        <span class="text-[11px] text-fg-subtle">用一句话描述想找的岗位</span>
+        <span class="text-[11px] text-fg-subtle">用一句话描述想找的岗位（可选）</span>
         <input
           v-model="text"
           data-testid="nl-input"
@@ -225,7 +231,7 @@ async function cancel() {
 
     <p v-if="errorText" data-testid="nl-error" class="text-[11px] text-amber-600">{{ errorText }}</p>
     <p v-if="fellBack" data-testid="nl-fallback" class="text-[11px] text-fg-muted">
-      解析服务不可用或不确定：请用上面的手填条件（已存目标不受影响）
+      请在下方手填关键词，直接点「开始找新岗位」（已存目标不受影响）
     </p>
 
     <div v-if="preview && !fellBack" data-testid="nl-preview" class="flex flex-col gap-2">
