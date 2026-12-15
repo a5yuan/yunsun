@@ -1,4 +1,7 @@
 import type { PromptsPayload, ResumesPayload } from "./utils/aiContentConfig";
+import type { StrategyName } from "./utils/homeWorkspace";
+
+export type { StrategyName };
 
 export interface EngineConfig {
   browser_path: string;
@@ -611,6 +614,59 @@ export const api = {
       "POST",
     ),
 
+  // ---- 首页快照（YS-20：只读，零模型调用、零平台访问）----
+  //
+  // 工单契约写 `{ok, snapshot}`，Charlie R1 的真实后端直接返回裸快照
+  // （`src/workspace_service.py` 的 return 没有外层包装）。类型两者都收，
+  // 归一化交给 `utils/homeWorkspace.normalizeSnapshot`，不在调用处各自猜。
+
+  getWorkspaceSnapshot: (params: {
+    goalId?: string;
+    version?: number | null;
+    limit?: number;
+    jobsCursor?: string;
+    pendingCursor?: string;
+    progressCursor?: string;
+  } = {}) => {
+    const query = [
+      params.goalId ? `goalId=${encodeURIComponent(params.goalId)}` : "",
+      params.version ? `version=${encodeURIComponent(String(params.version))}` : "",
+      params.limit ? `limit=${encodeURIComponent(String(params.limit))}` : "",
+      params.jobsCursor ? `jobsCursor=${encodeURIComponent(params.jobsCursor)}` : "",
+      params.pendingCursor
+        ? `pendingCursor=${encodeURIComponent(params.pendingCursor)}`
+        : "",
+      params.progressCursor
+        ? `progressCursor=${encodeURIComponent(params.progressCursor)}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("&");
+    return goalFetch<WorkspaceSnapshotPayload>(
+      "/api/workspace/snapshot" + (query ? "?" + query : ""),
+      "GET",
+    );
+  },
+
+  // ---- 求职策略三档（YS-28）----
+  //
+  // 失败不抛：后端把 `VERSION_CONFLICT` / `NOT_FOUND` 放在 4xx 的
+  // `{ok:false, code}` 里，goalFetch 原样返回 body，界面据 `code` 分支。
+
+  getGoalStrategy: (goalId: string, version?: number | null) =>
+    goalFetch<GoalStrategyResult>(
+      `/api/goals/${encodeURIComponent(goalId)}/strategy` +
+        (version ? `?version=${encodeURIComponent(String(version))}` : ""),
+      "GET",
+    ),
+
+  putGoalStrategy: (goalId: string, body: { expected_version: number; strategy: StrategyName }) =>
+    goalFetch<GoalStrategySetResult>(
+      `/api/goals/${encodeURIComponent(goalId)}/strategy`,
+      "PUT",
+      body,
+    ),
+
   // ---- 技能运行（YS-18：岗位匹配依据，只读，不提交申请、不发起沟通）----
 
   runSkill: (body: SkillRunBody) =>
@@ -852,6 +908,49 @@ export interface Goal {
   version: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface WorkspaceSnapshotPayload {
+  ok?: boolean;
+  code?: string;
+  error?: string;
+  /** 工单契约的包装层；真实后端没有这一层 */
+  snapshot?: import("./utils/homeWorkspace").WorkspaceSnapshot;
+  goalId?: string | null;
+  version?: number | null;
+  asOf?: number | null;
+  assistant?: boolean;
+  jobs?: import("./utils/homeWorkspace").WorkspaceJob[];
+  pending?: import("./utils/homeWorkspace").WorkspacePending[];
+  progress?: import("./utils/homeWorkspace").WorkspaceProgress[];
+  errors?: import("./utils/homeWorkspace").WorkspaceSectionError[];
+}
+
+/** GET /api/goals/{id}/strategy：缺行按 balanced 读取，带当前版本号。 */
+export interface GoalStrategyResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  goal_id?: string;
+  version?: number;
+  strategy?: StrategyName;
+  current_version?: number;
+}
+
+/** PUT /api/goals/{id}/strategy：成功升版 + 旧计划待复核，失败带 code。 */
+export interface GoalStrategySetResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  goal_id?: string;
+  version?: number;
+  previous_version?: number;
+  strategy?: StrategyName;
+  previous_strategy?: StrategyName;
+  changed?: boolean;
+  needs_review_plans?: string[];
+  review_required?: boolean;
+  current_version?: number;
 }
 
 export interface GoalDraft {

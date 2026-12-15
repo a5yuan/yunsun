@@ -5,6 +5,7 @@ import { useTheme } from "@/ui/theme";
 import { api, runtimeApi, type AiConfig, type RuntimeState } from "@/api";
 import { useNav } from "@/composables/useNav";
 import NavRail from "@/components/NavRail.vue";
+import HomePage from "@/pages/HomePage.vue";
 import OperationPage from "@/pages/OperationPage.vue";
 import JobsPage from "@/pages/JobsPage.vue";
 import WorkbenchPage from "@/pages/WorkbenchPage.vue";
@@ -278,6 +279,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="flex-1 min-h-0 overflow-hidden">
           <!-- 用 v-show 保活：日志/结果/配置状态切页不丢，导览也能定位到元素 -->
+          <HomePage v-show="activePage === 'home'" />
           <OperationPage v-show="activePage === 'operation'" />
           <JobsPage v-show="activePage === 'jobs'" />
           <WorkbenchPage v-show="activePage === 'workbench'" />
