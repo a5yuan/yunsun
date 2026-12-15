@@ -15,6 +15,7 @@
 import { computed, nextTick, ref } from "vue";
 import { GlassSelect, GlassCheckbox, GlassTag } from "@/ui";
 import EmailSettingsPanel from "@/components/EmailSettingsPanel.vue";
+import BudgetPanel from "@/components/BudgetPanel.vue";
 import type { SettingsTabKey } from "@/components/settingsTabs";
 import { resumeApi } from "@/api";
 import { runtimeApi, type CloseBehavior, type RuntimeState } from "@/api";
@@ -621,6 +622,7 @@ async function doReset(part: "system" | "user") {
 // ---- 对外 ----
 
 const emailRef = ref<InstanceType<typeof EmailSettingsPanel> | null>(null);
+const budgetRef = ref<InstanceType<typeof BudgetPanel> | null>(null);
 
 /** 外层（弹窗打开 / 进入设置页）调用：重新读四组的最新配置 */
 async function reload() {
@@ -630,6 +632,7 @@ async function reload() {
     loadPrompts(),
     loadWindow(),
     emailRef.value?.reload() ?? Promise.resolve(),
+    budgetRef.value?.reload() ?? Promise.resolve(),
   ]);
 }
 
@@ -892,6 +895,9 @@ async function saveCloseBehavior() {
         {{ saving ? "保存中…" : "保存" }}
       </button>
     </div>
+
+    <!-- AI 预算与用量（YS-16）：授权 + 三档额度 + 用量表 -->
+    <BudgetPanel ref="budgetRef" @saved="emit('saved')" />
   </section>
 
   <!-- ── 2. 简历 ─────────────────────────────────────────────── -->

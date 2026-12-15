@@ -1489,3 +1489,62 @@ export const workbenchApi = {
       { method: "DELETE" }
     ),
 };
+
+// ---- AI 网关与预算账本（YS-16，金额单位：人民币微元整数）----
+
+export interface AiGatewayProvider {
+  id: string;
+  label: string;
+  /** 默认不授权：只有后端明确返回 true 才算勾选 */
+  authorized: boolean;
+}
+
+/** 三档额度，微元整数；0 表示禁止付费。 */
+export interface AiBudgetLimits {
+  day: number;
+  month: number;
+  goal: number;
+}
+
+export interface AiGatewaySnapshot {
+  providers: AiGatewayProvider[];
+  budgets: AiBudgetLimits;
+  usage: AiBudgetLimits;
+}
+
+export interface AiGatewayReply {
+  ok: boolean;
+  gateway: AiGatewaySnapshot;
+}
+
+export interface AiGatewaySavePayload {
+  providers: { id: string; authorized: boolean }[];
+  budgets: AiBudgetLimits;
+}
+
+export interface AiUsageBucket {
+  settled: number;
+  held: number;
+  limit: number;
+}
+
+export interface AiUsageSnapshot {
+  day: AiUsageBucket;
+  month: AiUsageBucket;
+  goal: AiUsageBucket;
+  /** UTC 整数秒；日/月重置时间（目标累计不自动重置） */
+  reset_at: number | { day?: number; month?: number };
+}
+
+export const gatewayApi = {
+  get: () => jsonFetch<AiGatewayReply>("/api/ai/gateway"),
+
+  /** 整对象保存（供应商授权 + 三档额度），缺字段会被后端当成未授权/零额度 */
+  save: (payload: AiGatewaySavePayload) =>
+    jsonFetchWithReason<AiGatewayReply>("/api/ai/gateway", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  usage: () => jsonFetch<{ ok: boolean; usage: AiUsageSnapshot }>("/api/ai/usage"),
+};
