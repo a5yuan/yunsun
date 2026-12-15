@@ -547,6 +547,43 @@ export const api = {
       "GET",
     ),
 
+  // ---- 目标偏好（YS-17）----
+
+  getGoalPreferences: (id: string) =>
+    goalFetch<PreferencesPayload>(
+      `/api/goals/${encodeURIComponent(id)}/preferences`,
+      "GET",
+    ),
+
+  changeGoalPreference: (
+    id: string,
+    body: { entry_id: string; revision: number; op: "confirm" | "correct"; value?: string },
+  ) =>
+    goalFetch<PreferenceMutationResult>(
+      `/api/goals/${encodeURIComponent(id)}/preferences/change`,
+      "POST",
+      body,
+    ),
+
+  revertGoalPreference: (id: string, body: { entry_id: string; revision: number }) =>
+    goalFetch<PreferenceMutationResult>(
+      `/api/goals/${encodeURIComponent(id)}/preferences/revert`,
+      "POST",
+      body,
+    ),
+
+  deleteGoalPreference: (id: string, body: { entry_id: string; revision: number }) =>
+    goalFetch<PreferenceMutationResult>(
+      `/api/goals/${encodeURIComponent(id)}/preferences/delete`,
+      "POST",
+      body,
+    ),
+
+  setPreferencesLearning: (enabled: boolean) =>
+    goalFetch<PreferencesLearningResult>("/api/preferences/learning", "POST", {
+      learning: enabled,
+    }),
+
   // ---- AI 筛选 / 填充 ----
 
   aiScreen: (body: AiScreenBody) =>
@@ -811,6 +848,65 @@ export interface GoalPatchResult {
   changed?: string[];
   current_version?: number;
   next_version?: number;
+  error?: string;
+}
+
+/**
+ * YS-17：目标下的结构化偏好。推测项带来源与衰减权重；确认项不衰减。
+ * 后端读取返回 `preferences`（契约草图写 `entries`，组件两者都认）。
+ */
+export interface PreferenceSource {
+  job_id?: string | null;
+  feedback_id?: string | null;
+  available?: boolean;
+}
+
+export interface PreferenceEntry {
+  id: string;
+  goal_id: string;
+  revision: number;
+  kind: "confirmed" | "inferred";
+  key: string;
+  pref_key?: string;
+  value: string;
+  pref_value?: string;
+  source?: PreferenceSource | null;
+  confidence: number;
+  initial_confidence?: number;
+  weight: number;
+  current_confidence?: number;
+  observed_at: number;
+  usable?: boolean;
+  blocked_by?: string[];
+}
+
+export interface PreferencesPayload {
+  ok: boolean;
+  goal_id?: string;
+  learning?: boolean;
+  learning_enabled_at?: number | null;
+  preferences?: PreferenceEntry[];
+  entries?: PreferenceEntry[];
+  code?: string;
+  error?: string;
+}
+
+export interface PreferenceMutationResult {
+  ok: boolean;
+  preference?: PreferenceEntry & {
+    deleted?: boolean;
+    mode?: string;
+  };
+  code?: string;
+  error?: string;
+  current_revision?: number;
+}
+
+export interface PreferencesLearningResult {
+  ok: boolean;
+  learning?: boolean;
+  enabled_at?: number | null;
+  code?: string;
   error?: string;
 }
 
