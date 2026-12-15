@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -307,6 +308,72 @@ class EvaluationService:
                 (job_id, goal_id),
             ).fetchone()
         return _evaluation(row)
+
+    @staticmethod
+    def _strategy_for(
+        connection: sqlite3.Connection, goal_id: str, goal_version: int
+    ) -> str:
+        """读取指定目标版本的策略；缺行按默认 balanced。"""
+        row = connection.execute(
+            "SELECT COALESCE(s.strategy, 'balanced') AS strategy "
+            "FROM goals g LEFT JOIN goal_search_strategy s "
+            "ON s.goal_id = g.id AND s.version = ? "
+            "WHERE g.id = ?",
+            (goal_version, goal_id),
+        ).fetchone()
+        if row is None:
+            raise EvaluationError("NOT_FOUND", "目标不存在", status_code=404)
+        return str(row["strategy"])
+
+    def cache_key(
+        self,
+        job_id: str,
+        goal_id: str,
+        goal_version: int,
+        strategy: str | None = None,
+    ) -> str:
+        """评估缓存键：岗位 + 目标 + 目标版本 + 策略。
+
+        策略单独入键，同一版本显式换策略也会未命中；未显式传入时读取该
+        目标版本已保存的策略（历史缺行按默认 balanced）。
+        """
+        job_id = _required_text(job_id, "job_id")
+        goal_id = _required_text(goal_id, "goal_id")
+        goal_version = _integer(goal_version, "goal_version", minimum=1)
+        if strategy is not None:
+            if not isinstance(strategy, str) or strategy.strip() not in (
+                "broad",
+                "balanced",
+                "precise",
+            ):
+                raise EvaluationError(
+                    "INVALID_FIELD", "strategy 只允许 broad / balanced / precise"
+                )
+            chosen = strategy.strip()
+            with self._connect() as connection:
+                exists = connection.execute(
+                    "SELECT 1 FROM goals WHERE id = ?", (goal_id,)
+                ).fetchone()
+                if exists is None:
+                    raise EvaluationError(
+                        "NOT_FOUND", "目标不存在", status_code=404
+                    )
+        else:
+            with self._connect() as connection:
+                chosen = self._strategy_for(connection, goal_id, goal_version)
+        raw = f"{job_id}\x00{goal_id}\x00{goal_version}\x00{chosen}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def current_cache_key(self, job_id: str, goal_id: str) -> str:
+        """按目标当前版本与当前策略生成缓存键。"""
+        goal_id = _required_text(goal_id, "goal_id")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT version FROM goals WHERE id = ?", (goal_id,)
+            ).fetchone()
+        if row is None:
+            raise EvaluationError("NOT_FOUND", "目标不存在", status_code=404)
+        return self.cache_key(job_id, goal_id, int(row["version"]))
 
     def list_for_job(self, job_id: str) -> dict[str, Any]:
         """返回岗位在每个目标下的当前评分与共享提交事实；无评分不编造。"""

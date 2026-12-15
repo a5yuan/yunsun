@@ -11,9 +11,11 @@
 
 ## 不变量
 
-- **版本只跟硬条件走**：只有 `hard_conditions` 内容变化才追加
-  `goal_versions` 并 `version+1`；`title` / `city` / `query` / `work_mode` /
-  `resume_path` 是非硬字段，原地更新，不增版。
+- **版本跟硬条件与策略变更走**：`hard_conditions` 内容变化追加
+  `goal_versions` 并 `version+1`；YS-28 的策略变更也在同一事务追加
+  `goal_versions` 并 `version+1`，硬条件升版时继承前版策略（缺行按
+  `balanced`）。`title` / `city` / `query` / `work_mode` / `resume_path`
+  是非硬字段，原地更新，不增版。策略表见 `strategy.md`。
 - **硬条件必须确认**：`PATCH` 带变化的 `hard_conditions` 而 `confirm` 不是
   `true` 时返回 `NEED_CONFIRM`，事务回滚，数据库无新版本。
 - **内容相同不增版**：规范化后（键排序、去空白）与当前值相等时直接成功。
@@ -55,6 +57,7 @@ PATCH hard_conditions（内容变化）
 | POST | `/api/goals` | 必填 `title` / `platform`；其余字段可省略；成功返回 `{ok:true, goal}`。首次引导可用别名：`site`→`platform`、`city_name`→`city`、`keyword_search:true`→`work_mode:"keyword_search"`（false 为 `manual`） |
 | PATCH | `/api/goals/{id}` | 可改 `status` / `title` / `city` / `query` / `work_mode` / `resume_path` / `hard_conditions`；硬条件变化需 `confirm:true` |
 | GET | `/api/goals/{id}/versions` | `{ok:true, versions:[{version, hard_conditions, created_at}]}`，版本倒序 |
+| GET/PUT | `/api/goals/{id}/strategy` | YS-28 策略读取与写入；版本冲突 409，详见 `strategy.md` |
 
 `Goal` 字段：`id, title, platform, city, query, work_mode, resume_path,
 hard_conditions, status, version, created_at, updated_at`。

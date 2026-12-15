@@ -26,6 +26,10 @@
   占用；通道抛异常时占用转为 `unknown` 并保留，重启不按时间自动解锁。
 - **首版不新增发送能力**：`executor` 由调用方注入；生产路由一律
   `CHANNEL_DISABLED`，测试用计数桩。
+- **策略进入评估缓存键**：`EvaluationService.cache_key(job_id, goal_id,
+  goal_version, strategy)` 与 `current_cache_key(job_id, goal_id)` 的键包含
+  目标版本与策略（缺行按 `balanced`）；策略变更后当前键未命中，旧版本键和
+  历史评分不被改写，过期目标版本的写入仍返回 `STALE_INPUT`。
 - 时间统一 UTC Unix 整数秒；跨平台同名岗位是不同 `jobs.id`，不自动合并，
   也不复制提交标记。
 
@@ -97,7 +101,7 @@ src/storage/workspace_store.py  →  src/app_paths.py
 
 | 文件 | 作用 |
 |---|---|
-| `src/evaluation_service.py` | `EvaluationService.save/list_for_job/claim` |
+| `src/evaluation_service.py` | `EvaluationService.save/list_for_job/claim/cache_key/current_cache_key` |
 | `src/storage/migrations/0010_evaluations.sql` | 评估与占用建表 |
 | `server/app.py` | 三个 `/api/jobs/...` 路由 |
 | `tests/test_ys15_evaluations.py` | 双目标隔离、并发占用、超时、重启、跨平台、暂停、HTTP |
