@@ -56,6 +56,7 @@ from .routes_discovery import router as _discovery_router
 from .routes_library import router as _library_router
 from .routes_preferences import router as _preferences_router
 from .routes_runtime import router as _runtime_router
+from .routes_skills import router as _skills_router
 from .routes_workbench import router as _workbench_router
 from .session import session
 from .tracer import tracer
@@ -78,6 +79,9 @@ app.include_router(_library_router)
 app.include_router(_workbench_router)
 
 app.include_router(_preferences_router)
+
+# YS-18：技能运行入口（首版 job.match 只读目标与岗位，结果交评估服务保存）
+app.include_router(_skills_router)
 
 # 进程内平台占用登记表：采集 / 独立填充 / 单次页面操作 / 邮件批量发送共用。
 # 同一平台只放行一个，跨平台各占各的。用法见 src/occupancy.py。
