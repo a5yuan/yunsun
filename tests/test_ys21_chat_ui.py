@@ -402,6 +402,11 @@ class GoalSavedRefreshWiringTest(unittest.TestCase):
         self.assertIn('dispatchEvent(new CustomEvent("boss:goal-saved"', drawer)
         self.assertIn('addEventListener("boss:goal-saved"', card)
         self.assertIn('addEventListener("boss:goal-saved"', home)
+        # 操作页三个面板也在 v-show 里常驻，必须订阅；GoalCard 保存后也要广播
+        for name in ("StrategyPanel.vue", "PlanCard.vue", "PreferencesPanel.vue"):
+            panel = (root / 'components' / name).read_text(encoding='utf-8')
+            self.assertIn('addEventListener("boss:goal-saved"', panel, name)
+        self.assertIn("notifyGoalSaved(res.goal)", card)
 
 
 if __name__ == '__main__':

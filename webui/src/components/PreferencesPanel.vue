@@ -11,7 +11,7 @@
   - 切换目标先清空上一目标的条目与编辑稿，并把迟到的旧目标回包丢弃。
 -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { api, type Goal, type PreferenceEntry } from "@/api";
 import { GlassButton, GlassCard, GlassInput, GlassToggle } from "@/ui";
 
@@ -402,7 +402,18 @@ async function toggleLearning(next: boolean) {
   }
 }
 
-onMounted(loadGoals);
+function onGoalSavedElsewhere() {
+  // 目标被建出来/改了：重读目标与偏好，不能一直停在「还没有目标」。
+  void loadGoals();
+}
+
+onMounted(() => {
+  window.addEventListener("boss:goal-saved", onGoalSavedElsewhere);
+  void loadGoals();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("boss:goal-saved", onGoalSavedElsewhere);
+});
 </script>
 
 <template>

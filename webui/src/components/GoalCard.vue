@@ -240,6 +240,7 @@ async function submit(patch: Record<string, unknown>, confirmIt = false) {
     }
     if (!res.goal) throw new Error("后端没有返回保存后的目标");
     applyGoal(res.goal); // 成功只用返回的 goal 同步一次，不再补请求
+    notifyGoalSaved(res.goal);
     rows.value = [];
     pendingPatch.value = null;
     editing.value = false;
@@ -286,6 +287,7 @@ async function setStatus(status: "active" | "paused") {
     if (!res.ok) throw new Error(res.error || "状态未保存");
     if (!res.goal) throw new Error("后端没有返回状态");
     applyGoal(res.goal); // 暂停不改内容版本：版本号按返回值为准
+    notifyGoalSaved(res.goal);
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     // 保留原状态：卡片上仍然显示状态库里的事实，不提前改口
@@ -322,6 +324,7 @@ async function saveCurrentAsGoal() {
     });
     if (!res.ok || !res.goal) throw new Error(res.error || "目标未保存");
     applyGoal(res.goal);
+    notifyGoalSaved(res.goal);
   } catch (e) {
     error.value = `目标未保存：${e instanceof Error ? e.message : String(e)}。本次仍可手动开始。`;
   } finally {
@@ -329,7 +332,10 @@ async function saveCurrentAsGoal() {
   }
 }
 
+let broadcastingGoal = false;
 function onGoalSavedElsewhere() {
+  // 自己刚保存的结果已经 applyGoal 了，不必再 GET 一次
+  if (broadcastingGoal) return;
   void load();
 }
 onMounted(() => {
@@ -339,6 +345,16 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("boss:goal-saved", onGoalSavedElsewhere);
 });
+
+/** 卡片自己建了/改了目标也要广播：策略、计划、偏好三个面板在 v-show 里只读过一次。 */
+function notifyGoalSaved(goal: Goal) {
+  broadcastingGoal = true;
+  try {
+    window.dispatchEvent(new CustomEvent("boss:goal-saved", { detail: goal }));
+  } finally {
+    broadcastingGoal = false;
+  }
+}
 </script>
 
 <template>

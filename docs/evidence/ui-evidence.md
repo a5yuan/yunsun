@@ -219,3 +219,25 @@ YS12_CAPTURE=1 python scripts/run_tests.py \
 
 YS-09 的联调复核同样不在图里：`tests/test_ys09_real_api_smoke.py` 用真后端走
 inspect→stage→activate→route→rollback，结论见 `docs/tickets/YS-09.md`。
+
+## 2026-12-15 全流程真机走查（1600×990，真实 WebView2）
+
+命令：`PYTHONIOENCODING=utf-8 .venv/Scripts/python.exe scripts/ui_evidence.py`（隔离目录，
+不碰真实 `%APPDATA%`；假目标 `前端开发 / 杭州`、假岗位、假 key）。一条流程依次走：
+风险告知 → 向导 → 空列表/断网/未登录 → 复核 → 目标卡与硬条件确认 → 首页 → 操作页 →
+岗位 → 工作台 → 设置（AI 预算）。
+
+新增真窗口截图（均在 `docs/screenshots/ui-audit-2026-12-14/`）：
+
+| 文件 | 工单 | 断言 |
+|---|---|---|
+| `ys-20-home.png` | YS-20 | 首页：目标 `前端开发 v1`；「未配置模型，手动结果仍可用」；推荐岗位/待确认/进展三区 |
+| `ys-19-operation.png` | YS-19 | 目标卡 + 求职策略三档（均衡推荐选中）+ 执行计划空态 + 目标偏好「当前目标 前端开发」 |
+| `ys-23-jobs-discovery.png` | YS-23 | 岗位页「找新岗位 / 查已有岗位」两入口与条件表单 |
+| `ys-27-workbench.png` | YS-27 | 工作台：当前页全选 / 选择全部匹配 / 四个批量动作；明写「不批量授权发送」 |
+| `ys-16-settings-budget.png` | YS-16 | 设置 → AI 模型 + AI 预算（授权默认不勾选、未授权不会调用） |
+
+**走查发现并修掉**：操作页的求职策略 / 执行计划 / 目标偏好三个面板在 `v-show` 里只挂载时
+读一次；目标在目标卡里新建/升版后它们仍停在「还没有目标」。现在 `GoalCard` 保存成功与
+`ChatDrawer` 对话确认都广播 `boss:goal-saved`，四个面板（目标卡/首页/策略/计划/偏好）都订阅
+并重读，事件回归见 `tests/test_ys21_chat_ui.py`（含 `GoalSavedRefreshWiringTest`）。

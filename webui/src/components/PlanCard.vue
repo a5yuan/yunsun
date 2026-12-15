@@ -15,7 +15,7 @@
   - 切换目标后清理上一目标的计划，迟到的旧回包整包丢弃。
 -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, type Goal, type GoalPlan } from "@/api";
 import { GlassButton, GlassCard } from "@/ui";
 
@@ -213,8 +213,17 @@ watch(
   },
 );
 
-onMounted(() => {
+function onGoalSavedElsewhere() {
+  // v-show 常驻：目标新建/升版后要重读计划，否则一直显示旧目标/空计划。
   void loadForGoal(props.goalId || undefined);
+}
+
+onMounted(() => {
+  window.addEventListener("boss:goal-saved", onGoalSavedElsewhere);
+  void loadForGoal(props.goalId || undefined);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("boss:goal-saved", onGoalSavedElsewhere);
 });
 
 defineExpose({ loadForGoal, retry });

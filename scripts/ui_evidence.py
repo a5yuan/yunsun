@@ -595,6 +595,64 @@ def state_ys10(session: Session, log) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 最新页面走查（YS-16/19/20/23/27 等）
+# ---------------------------------------------------------------------------
+def state_latest_pages(session: Session, log) -> None:
+    """整条最新流程：首页 → 操作（目标/策略/计划/偏好）→ 岗位 → 工作台 → 设置。
+
+    全部走真实导航与真实接口；数据来自隔离目录里的假目标 / 假岗位，
+    不调模型、不发消息。
+    """
+    # 关掉 YS-10 留下的确认框（如果有）
+    try:
+        click(session, '取消', wait=0.6)
+    except AssertionError:
+        pass
+
+    nav_to(session, '首页')
+    log('[state] 首页三区（真实 /api/workspace/snapshot）')
+    wait_text(session, '推荐岗位', 20)
+    wait_text(session, '待确认', 20)
+    wait_text(session, '进展', 20)
+    shot(session, 'ys-20-home.png',
+         ['首页', '推荐岗位', '待确认', '进展', '未配置模型，手动结果仍可用'],
+         ['首页读取失败'])
+
+    nav_to(session, '操作')
+    log('[state] 操作页：目标卡 + 求职策略 + 执行计划 + 目标偏好')
+    wait_text(session, '当前目标', 20)
+    wait_text(session, '执行计划', 20)
+    wait_text(session, '目标偏好', 20)
+    wait_text(session, '求职策略', 20)
+    shot(session, 'ys-19-operation.png',
+         ['当前目标', '执行计划', '目标偏好', '求职策略', '广泛探索', '精准匹配'],
+         ['目标读取失败'])
+
+    nav_to(session, '岗位')
+    log('[state] 岗位页：找新岗位 / 查已有岗位')
+    wait_text(session, '找新岗位', 20)
+    wait_text(session, '查已有岗位', 20)
+    shot(session, 'ys-23-jobs-discovery.png',
+         ['找新岗位', '查已有岗位', '开始找新岗位'],
+         ['读取失败'])
+
+    nav_to(session, '工作台')
+    log('[state] 工作台：批量多选（不批量授权发送）')
+    wait_text(session, '当前页全选', 20)
+    shot(session, 'ys-27-workbench.png',
+         ['当前页全选', '选择全部匹配', '批量只做复核'],
+         ['读取失败'])
+
+    nav_to(session, '设置')
+    log('[state] 设置：AI 预算与用量')
+    wait_text(session, 'AI 预算', 20)
+    wait_text(session, '供应商授权', 20)
+    shot(session, 'ys-16-settings-budget.png',
+         ['AI 预算', '供应商授权', '日额度', '月额度'],
+         ['读取失败'])
+
+
+# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
@@ -653,6 +711,7 @@ def main(argv: list[str] | None = None) -> int:
         state_login(session, log)
         state_review(session, log)
         state_ys10(session, log)
+        state_latest_pages(session, log)
 
         shots = sorted(p.name for p in SHOTS.glob('ys-*.png'))
         log('[done] 截图：' + ', '.join(shots))
@@ -661,6 +720,11 @@ def main(argv: list[str] | None = None) -> int:
         print('  YS-04  ys-04-empty.png / ys-04-offline.png / ys-04-login.png（三态恢复提示）')
         if 'ys-06-review.png' in shots:
             print('  YS-06  ys-06-review.png                            （复核队列，可选）')
+        print('  YS-20  ys-20-home.png                              （首页三区，真实快照）')
+        print('  YS-19  ys-19-operation.png                         （目标卡+策略+计划+偏好）')
+        print('  YS-23  ys-23-jobs-discovery.png                    （找新岗位/查已有岗位）')
+        print('  YS-27  ys-27-workbench.png                         （批量工作台）')
+        print('  YS-16  ys-16-settings-budget.png                   （AI 预算与用量）')
         code = 0
     except Exception as exc:  # noqa: BLE001 —— 失败要把现场留下来，不能静默
         log(f'[FAIL] {exc.__class__.__name__}: {exc}')

@@ -11,7 +11,7 @@
      目前没有 HTTP 排行端点，所以文案必须写「估算」，不能写成「已排除」。
 -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, type Goal, type StrategyName } from "@/api";
 import { GlassButton, GlassCard } from "@/ui";
 import {
@@ -181,9 +181,19 @@ watch(
   },
 );
 
-onMounted(async () => {
+async function refreshAfterGoalChange() {
+  // 目标被建出来/改了版本：重读目标列表与策略，不能一直停在「还没有目标」。
   await loadGoals();
   await load();
+}
+
+onMounted(async () => {
+  window.addEventListener("boss:goal-saved", refreshAfterGoalChange);
+  await loadGoals();
+  await load();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("boss:goal-saved", refreshAfterGoalChange);
 });
 </script>
 
