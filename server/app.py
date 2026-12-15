@@ -51,6 +51,7 @@ from src.scheduler import Scheduler, SchedulerError
 from src.task_service import TaskError, TaskService
 from src.update import UpdateError, apply_update, check_latest, download
 
+from .routes_ai_gateway import router as _ai_gateway_router
 from .routes_discovery import router as _discovery_router
 from .routes_library import router as _library_router
 from .routes_runtime import router as _runtime_router
@@ -59,6 +60,9 @@ from .session import session
 from .tracer import tracer
 
 app = FastAPI(title="云隼 GUI")
+
+# YS-16：模型网关授权 / 额度 / 用量（只读账本，不暴露密钥）
+app.include_router(_ai_gateway_router)
 
 # YS-14 A：桌面运行生命周期命令（窗口显隐 / 显式退出 / 状态快照）
 app.include_router(_runtime_router)
