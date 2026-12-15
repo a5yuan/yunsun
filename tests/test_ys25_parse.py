@@ -104,10 +104,14 @@ class ParseServiceTest(unittest.TestCase):
 
     def test_parse_preview_does_not_search_save_or_send_resume(self):
         goal = self._seed_goal()
+        versions_before = self.goals.versions(goal["id"])
         gateway = StubGateway()
         service = NLParseService(gateway=gateway, goal_service=self.goals)
 
-        result = service.parse("深圳 Python，月薪至少两万，不考虑外包")
+        with mock.patch.object(
+            DiscoveryService, "start", side_effect=AssertionError("parse 不得触发检索")
+        ):
+            result = service.parse("深圳 Python，月薪至少两万，不考虑外包")
 
         self.assertEqual(result["status"], "parsed")
         self.assertEqual(result["query"], "Python")
@@ -126,6 +130,8 @@ class ParseServiceTest(unittest.TestCase):
         self.assertNotIn("resume", payload_text)
         self.assertNotIn("简历", payload_text)
         self.assertEqual(self.goals.list(), [goal])
+        self.assertEqual(self.goals.versions(goal["id"]), versions_before)
+        self.assertEqual(self.goals.get(goal["id"]), goal)
 
     def test_real_gateway_invokes_parse_capability_without_resume(self):
         goal = self._seed_goal()
@@ -300,7 +306,7 @@ class ParseRouteTest(unittest.TestCase):
         self.addCleanup(routes_discovery.set_discovery_service, original_discovery)
         self.client = TestClient(server_app.app)
 
-    def test_parse_then_search_or_save_stay_separate(self):
+    def _setup_parse(self):
         calls: list[dict] = []
 
         def runner(task):
@@ -308,12 +314,11 @@ class ParseRouteTest(unittest.TestCase):
             return {"status": "ok", "results": []}
 
         routes_discovery.set_discovery_service(DiscoveryService(runner=runner))
-        gateway = StubGateway()
         parse_service = NLParseService(
-            gateway=gateway, goal_service=server_app._goal_service
+            gateway=StubGateway(), goal_service=server_app._goal_service
         )
         routes_nl.set_nl_parse_service(parse_service)
-
+        before_goals = server_app._goal_service.list()
         parsed = self.client.post(
             "/api/discovery/parse",
             json={"text": "深圳 Python，月薪至少两万，不考虑外包"},
@@ -323,8 +328,66 @@ class ParseRouteTest(unittest.TestCase):
         self.assertTrue(body["ok"], body)
         self.assertEqual(body["query"], "Python")
         self.assertEqual(calls, [])
-        self.assertEqual(server_app._goal_service.list(), [])
+        self.assertEqual(server_app._goal_service.list(), before_goals)
+        return calls, parse_service, body
 
+    def test_parse_only_does_not_search_or_save(self):
+        seed = server_app._goal_service.create(
+            {"title": "已有目标", "platform": "boss", "query": "旧"}
+        )
+        calls, _service, _body = self._setup_parse()
+        # 已有目标原样保留，解析不得新建或改动目标。
+        self.assertEqual(calls, [])
+        self.assertEqual(server_app._goal_service.list(), [seed])
+        self.assertEqual(server_app._goal_service.get(seed["id"]), seed)
+
+    def test_search_only_does_not_create_or_modify_goal(self):
+        seed = server_app._goal_service.create(
+            {"title": "已有目标", "platform": "boss", "query": "旧"}
+        )
+        calls, _service, body = self._setup_parse()
+        searched = self.client.post(
+            "/api/discovery/search",
+            json={
+                "query": body["query"],
+                "city": body["city"],
+                "platforms": ["boss"],
+                "min_monthly_cny": body["min_monthly_cny"],
+            },
+        )
+        self.assertEqual(searched.status_code, 200, searched.text)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(server_app._goal_service.list()), 1)
+        self.assertEqual(server_app._goal_service.get(seed["id"]), seed)
+
+    def test_save_only_does_not_trigger_search(self):
+        calls, _service, body = self._setup_parse()
+        payload = {
+            "request_id": "ys25-save-only",
+            "title": "Python 后端",
+            "platform": "boss",
+            "query": body["query"],
+            "city": body["city"],
+            "hard_conditions": {
+                "min_monthly_cny": body["min_monthly_cny"],
+                "exclusions": body["exclusions"],
+            },
+        }
+        saved = self.client.post("/api/goals", json=payload)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertTrue(saved.json()["ok"], saved.json())
+        self.assertEqual(len(server_app._goal_service.list()), 1)
+        self.assertEqual(calls, [], "保存目标不得自动触发检索")
+        # 同一请求标识双击/重放只建一个目标。
+        replay = self.client.post("/api/goals", json=payload)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertTrue(replay.json().get("replayed"))
+        self.assertEqual(saved.json()["goal"]["id"], replay.json()["goal"]["id"])
+        self.assertEqual(len(server_app._goal_service.list()), 1)
+        self.assertEqual(calls, [])
+
+    def test_parse_then_search_or_save_stay_separate(self):
+        calls, _service, body = self._setup_parse()
         searched = self.client.post(
             "/api/discovery/search",
             json={
@@ -380,6 +443,16 @@ class ParseRouteTest(unittest.TestCase):
         self.assertEqual(len(server_app._goal_service.list()), 1)
 
     def test_route_status_and_cancel_preview(self):
+        seed = server_app._goal_service.create(
+            {"title": "已有目标", "platform": "boss", "query": "旧"}
+        )
+        calls: list[dict] = []
+
+        def runner(task):
+            calls.append(task)
+            return {"status": "ok", "results": []}
+
+        routes_discovery.set_discovery_service(DiscoveryService(runner=runner))
         routes_nl.set_nl_parse_service(
             NLParseService(
                 gateway=StubGateway(), goal_service=server_app._goal_service
@@ -397,7 +470,14 @@ class ParseRouteTest(unittest.TestCase):
         )
         self.assertEqual(cancelled.status_code, 200, cancelled.text)
         self.assertTrue(cancelled.json()["cancelled"])
-        self.assertEqual(server_app._goal_service.list(), [])
+        # 取消预览不检索、不建目标、不改已有目标。
+        self.assertEqual(calls, [])
+        self.assertEqual(server_app._goal_service.list(), [seed])
+        self.assertEqual(server_app._goal_service.get(seed["id"]), seed)
+        # 已取消的预览不能再次取消。
+        again = self.client.delete(f"/api/discovery/parse/{parsed['preview_id']}")
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertFalse(again.json()["cancelled"])
 
     def test_invalid_parse_input_uses_error_contract(self):
         response = self.client.post("/api/discovery/parse", json={"text": "   "})

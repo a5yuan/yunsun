@@ -210,6 +210,7 @@ class ChatTestBase(unittest.TestCase):
                 "goals",
                 "goal_versions",
                 "goal_plans",
+                "goal_search_strategy",
                 "goal_change_receipts",
                 "audit_events",
             )
@@ -390,13 +391,29 @@ class PreviewTest(ChatTestBase):
 
         with self.assertRaises(ChatError) as ctx:
             self.confirm(first)
-        self.assertEqual(ctx.exception.code, "PREVIEW_INVALID")
+        self.assertEqual(ctx.exception.code, "PREVIEW_STALE")
+        self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(self.goals.get(self.goal_id)["version"], 1)
 
         saved = self.confirm(second)
         self.assertEqual(saved["savedVersion"], 2)
         goal = self.goals.get(self.goal_id)
         self.assertEqual(goal["hard_conditions"], {"city": "杭州", "degree": "本科"})
+
+    def test_superseded_preview_is_stale_with_zero_writes(self):
+        first = self.preview()
+        second = self.preview(message="只看苏州")
+        before = self.business_counts()
+        with self.assertRaises(ChatError) as ctx:
+            self.confirm(first, request_id="r-old")
+        self.assertEqual(ctx.exception.code, "PREVIEW_STALE")
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(self.business_counts(), before)
+        self.assertEqual(self.goals.get(self.goal_id)["version"], 1)
+        # 最新凭据仍可确认且只升一版。
+        saved = self.confirm(second, request_id="r-new")
+        self.assertEqual(saved["savedVersion"], 2)
+        self.assertEqual(self.goals.get(self.goal_id)["version"], 2)
 
     def test_patch_whitelist_rejects_disallowed_or_invalid_fields(self):
         before = self.business_counts()
@@ -752,7 +769,7 @@ class ChatApiTest(ChatTestBase):
             },
         )
         self.assertEqual(stale.status_code, 409, stale.text)
-        self.assertEqual(stale.json()["code"], "PREVIEW_INVALID")
+        self.assertEqual(stale.json()["code"], "PREVIEW_STALE")
 
         body = {
             "previewId": second["previewId"],
@@ -772,6 +789,17 @@ class ChatApiTest(ChatTestBase):
         replay = self.client.post(f"/api/goals/{self.goal_id}/confirm", json=body)
         self.assertEqual(replay.status_code, 200, replay.text)
         self.assertEqual(replay.json()["savedVersion"], 2)
+        # 同 requestId 不同内容必须拒绝，不能返回原结果。
+        conflict = self.client.post(
+            f"/api/goals/{self.goal_id}/confirm",
+            json={
+                **body,
+                "patch": {"hard_conditions": {"city": "宁波"}},
+            },
+        )
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        self.assertEqual(conflict.json()["code"], "IDEMPOTENCY_CONFLICT")
+        self.assertEqual(self.goals.get(self.goal_id)["version"], 2)
 
         listed = self.client.get("/api/goals")
         self.assertEqual(listed.status_code, 200, listed.text)
@@ -780,6 +808,31 @@ class ChatApiTest(ChatTestBase):
         )
         self.assertEqual(goal["version"], 2)
         self.assertEqual(goal["hard_conditions"], {"city": "杭州", "degree": "本科"})
+
+    def test_http_preview_and_cancel_leave_zero_business_writes(self):
+        before = self.business_counts()
+        response = self.client.post(
+            "/api/chat/preview",
+            json={
+                "goalId": self.goal_id,
+                "version": 1,
+                "jobId": "job-a",
+                "message": "只看杭州",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        preview_id = response.json()["previewId"]
+        self.assertEqual(self.business_counts(), before)
+        self.assertEqual(self.goals.get(self.goal_id)["version"], 1)
+
+        cancelled = self.chat.cancel(self.goal_id, preview_id)
+        self.assertEqual(cancelled, {"cancelled": True})
+        self.assertEqual(self.business_counts(), before)
+        self.assertEqual(self.goals.get(self.goal_id)["version"], 1)
+        with self.assertRaises(ChatError) as ctx:
+            self.confirm(response.json())
+        self.assertEqual(ctx.exception.code, "PREVIEW_INVALID")
+        self.assertEqual(self.business_counts(), before)
 
     def test_http_error_shape_and_goal_mismatch(self):
         response = self.client.post(

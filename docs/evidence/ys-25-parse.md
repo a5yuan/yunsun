@@ -67,6 +67,34 @@ D:/桌面/AI项目/boss-helper/.venv/Scripts/python.exe scripts/run_tests.py
 7. 对 `POST /api/goals` 连发两次相同 body（含同一 `request_id`），只出现一个目标；
    改标题复用同一 id 返回 409 `REQUEST_CONFLICT`。
 
+## R3 联调修补（2026-12-15，分支 `legion/charlie-r17`）
+
+- 测试补强：解析服务用 `mock.patch.object(DiscoveryService, "start", side_effect=...)`
+  断言 parse 不触发检索，并比较解析前后 `GoalService.list() / get() / versions()`
+  完全一致；HTTP 路由拆出三条独立用例：
+  `test_parse_only_does_not_search_or_save`、
+  `test_search_only_does_not_create_or_modify_goal`、
+  `test_save_only_does_not_trigger_search`（含同 `request_id` 重放不新建、不检索）、
+  `test_route_status_and_cancel_preview`（取消预览零检索、零目标写入）。
+- 真实 curl（隔离 `D:/tmp/charlie-r17-curl/{data,app}`，端口 8798，注入解析网关与
+  runner 记录调用次数）：
+
+```text
+POST /api/discovery/parse → {"ok":true,"status":"parsed","preview_id":"nlp-d2479...","query":"Python","city":"深圳","min_monthly_cny":20000,"exclusions":["外包"],"unresolved":[]}
+parse 后：runner_calls=0，goals=1（versions=[2]）
+
+POST /api/discovery/search（带解析条件）→ {"ok":true,"search_id":"search-000001",...}
+只搜后：runner_calls=1，goals=1（versions=[2]）
+
+POST /api/goals（request_id=ys25-save-1）→ {"ok":true,"goal":{"id":"goal-1268a8...","version":1,...}}
+同 body 重放 → {"ok":true,"goal":{"id":"goal-1268a8...",...},"replayed":true}
+只存后：runner_calls=1（未触发检索），goals=2（versions=[2,1]）
+
+POST /api/discovery/parse → nlp-6ebade...
+DELETE /api/discovery/parse/nlp-6ebade... → {"ok":true,"cancelled":true}
+取消后：runner_calls=1，goals=2（versions=[2,1]）
+```
+
 ## 已知限制
 
 - 解析预览与目标 `request_id` 去重都是进程内状态，重启后清空；不新增持久表。

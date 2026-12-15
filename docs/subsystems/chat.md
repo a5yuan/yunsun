@@ -36,8 +36,11 @@
 - **预览凭据短期且绑定会话**：签发 `previewId`（5 分钟 TTL，UTC 整数秒），
   绑定会话、目标、基线版本、最终 patch 摘要与过期时间；同一会话 + 目标新签发
   时旧凭据立即失效。编辑后调用 `/api/chat/preview`（带 `previewId` + `patch`）
-  由服务端重新签发，不重复调用模型；持旧凭据确认 409 `PREVIEW_INVALID`。
-- **取消零业务写入**：`cancel` 只清内存草稿与预览凭据，不打开数据库。
+  由服务端重新签发，不重复调用模型；被取代的旧凭据记为 stale，持旧凭据确认
+  409 `PREVIEW_STALE`；无效或已取消的凭据 409 `PREVIEW_INVALID`。
+- **取消零业务写入**：`cancel` 只清内存草稿与预览凭据，不打开数据库；预览与
+  取消阶段 `goals` / `goal_versions` / `goal_plans` / `goal_search_strategy` /
+  `goal_change_receipts` / `audit_events` 均不得新增或修改。
 - **确认幂等**：写事务 `BEGIN IMMEDIATE` 先查 `goal_change_receipts`
   （`request_id` 或 `preview_id`）。同 request + 同目标 + 同 preview + 同
   `payload_hash` 返回原 `{goalId, savedVersion}`；不同内容 / 不同标识 / 已被
@@ -83,8 +86,9 @@ previewId（内存凭据：session, goal, baseVersion, patchHash, expiresAt）
 
 错误统一 `{ok:false, code, error, ...extra}`：`GOAL_NOT_FOUND` 404、
 `JOB_NOT_FOUND` 404、`JOB_GOAL_MISMATCH` 409、`VERSION_CONFLICT` 409、
-`PREVIEW_INVALID` / `PREVIEW_SESSION_MISMATCH` / `PREVIEW_GOAL_MISMATCH` /
-`PREVIEW_PATCH_MISMATCH` / `PREVIEW_CONFLICT` / `IDEMPOTENCY_CONFLICT` 409、
+`PREVIEW_INVALID` / `PREVIEW_STALE` / `PREVIEW_SESSION_MISMATCH` /
+`PREVIEW_GOAL_MISMATCH` / `PREVIEW_PATCH_MISMATCH` / `PREVIEW_CONFLICT` /
+`IDEMPOTENCY_CONFLICT` 409、
 `PREVIEW_EXPIRED` 410、`INVALID_PATCH` / `NO_CHANGE` / `NO_VERSION_BUMP` 400、
 `MODEL_UNKNOWN` / `INVALID_OUTPUT` 502，网关错误码（如 `UNAUTHORIZED` 403、
 `VERSION_MISMATCH` 409）原样透出。
