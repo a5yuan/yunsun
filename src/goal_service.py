@@ -332,6 +332,13 @@ class GoalService:
                     ") VALUES(?, ?, ?, ?)",
                     (goal_id, next_version, hard_json, now),
                 )
+                # 升版本与废弃旧计划同一事务：旧计划不能继续执行或冒充当前版本。
+                connection.execute(
+                    "UPDATE goal_plans SET state = 'obsolete' "
+                    "WHERE goal_id = ? "
+                    "AND state IN ('ready', 'running', 'paused')",
+                    (goal_id,),
+                )
                 updates.extend(["version = ?", "hard_conditions = ?"])
                 params.extend([next_version, hard_json])
             if title is not _MISSING:

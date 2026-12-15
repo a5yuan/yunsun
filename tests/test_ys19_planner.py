@@ -324,6 +324,49 @@ class EventTest(PlannerFixture):
         self.assertEqual(planner.get_plan(second["id"])["state"], "ready")
         self.assertEqual(len(self.provider.calls), 2)
 
+    def test_hard_condition_bump_obsoletes_active_plan_atomically(self):
+        self.reply(self.one_step())
+        planner = self.planner()
+        first = planner.on_event(self.event("e1"))["plan"]
+        self.assertEqual(planner.get_plan(first["id"])["state"], "ready")
+
+        updated = self.goals.patch(
+            self.goal["id"],
+            {
+                "hard_conditions": {"degree": "硕士"},
+                "confirm": True,
+                "expected_version": 1,
+            },
+        )
+        self.assertEqual(updated["version"], 2)
+        self.assertEqual(planner.get_plan(first["id"])["state"], "obsolete")
+        rows = self.rows(
+            "SELECT state FROM goal_plans WHERE goal_id = ? AND state IN "
+            "('ready','running','paused')",
+            (self.goal["id"],),
+        )
+        self.assertEqual(rows, [])
+
+        self.reply(
+            proposal(
+                {
+                    "id": "s1",
+                    "skill": "job.match",
+                    "jobId": self.jobs[1],
+                    "after": [],
+                },
+                goal_id=self.goal["id"],
+                version=2,
+            )
+        )
+        second = planner.on_event(
+            self.event("e2", version=2, candidates=[self.jobs[1]])
+        )["plan"]
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(second["state"], "ready")
+        self.assertEqual(second["goalVersion"], 2)
+        self.assertEqual(planner.get_plan(first["id"])["state"], "obsolete")
+
     def test_start_without_candidates_does_not_call_model(self):
         planner = self.planner()
         result = planner.on_event(self.event("e1", candidates=[]))

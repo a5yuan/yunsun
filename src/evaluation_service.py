@@ -67,14 +67,41 @@ def _integer(value: Any, field: str, *, minimum: int, maximum: int | None = None
     return value
 
 
-def _reasons(value: Any) -> list[str]:
+def _reasons(value: Any) -> list[Any]:
+    """理由既可以是历史文本，也可以是带 matched/kind 的结构化对象。"""
     if not isinstance(value, list):
-        raise EvaluationError("INVALID_FIELD", "reasons 必须是字符串数组")
-    normalized: list[str] = []
+        raise EvaluationError("INVALID_FIELD", "reasons 必须是数组")
+    normalized: list[Any] = []
     for item in value:
-        if not isinstance(item, str) or not item.strip():
-            raise EvaluationError("INVALID_FIELD", "reasons 的每一项都必须是非空字符串")
-        normalized.append(item.strip())
+        if isinstance(item, str):
+            if not item.strip():
+                raise EvaluationError("INVALID_FIELD", "reasons 的每一项都必须是非空字符串")
+            normalized.append(item.strip())
+            continue
+        if not isinstance(item, dict):
+            raise EvaluationError(
+                "INVALID_FIELD", "reasons 的每一项都必须是非空字符串或理由对象"
+            )
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise EvaluationError("INVALID_FIELD", "理由对象的 text 必须是非空字符串")
+        if "kind" in item and item["kind"] not in (
+            "match",
+            "mismatch",
+            "insufficient",
+        ):
+            raise EvaluationError(
+                "INVALID_FIELD", "理由 kind 只允许 match/mismatch/insufficient"
+            )
+        if (
+            "matched" in item
+            and item["matched"] is not None
+            and not isinstance(item["matched"], bool)
+        ):
+            raise EvaluationError("INVALID_FIELD", "理由 matched 必须是布尔值或 null")
+        entry = dict(item)
+        entry["text"] = text.strip()
+        normalized.append(entry)
     return normalized
 
 
@@ -233,7 +260,7 @@ class EvaluationService:
         goal_id: str,
         goal_version: int,
         score: int,
-        reasons: list[str],
+        reasons: list[Any],
     ) -> dict[str, Any]:
         """写一个「岗位 × 目标」的当前评分；同组合 upsert，不碰其他目标。"""
         job_id = _required_text(job_id, "job_id")

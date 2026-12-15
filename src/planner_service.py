@@ -1008,8 +1008,6 @@ class PlannerService:
             ).fetchone()
             if row is None:
                 return "plan_missing"
-            if row["state"] == "obsolete":
-                return "obsolete"
             goal = connection.execute(
                 "SELECT version FROM goals WHERE id = ?", (row["goal_id"],)
             ).fetchone()
@@ -1019,6 +1017,8 @@ class PlannerService:
             if int(goal["version"]) != int(row["goal_version"]):
                 self._set_state(plan["id"], "obsolete")
                 return "stale_version"
+            if row["state"] == "obsolete":
+                return "obsolete"
         return None
 
     def _set_state(self, plan_id: str, state: str) -> None:

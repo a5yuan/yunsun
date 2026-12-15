@@ -28,6 +28,7 @@ python -m pytest -q
 | 无候选的 start 不调用网关 | `EventTest.test_start_without_candidates_does_not_call_model` |
 | 到期事件带候选时替换旧计划 | `EventTest.test_due_event_with_candidates_generates_replacement` |
 | 新事件废弃旧活动计划 | `EventTest.test_new_event_obsoletes_previous_active_plan` |
+| 目标硬条件升版同一事务废弃旧计划 | `EventTest.test_hard_condition_bump_obsoletes_active_plan_atomically`（v2 后旧计划立即 `obsolete`，v2 新事件生成新计划） |
 | 过期事件版本在调用前拒绝 | `EventTest.test_stale_event_version_is_rejected_before_any_call` |
 | 环路整份拒绝 | `ValidationTest.test_cycle_rejects_entire_proposal`（计划与任务均为 0 行） |
 | 未注册技能整份拒绝 | `ValidationTest.test_unregistered_skill_rejects_entire_proposal` |
@@ -95,3 +96,9 @@ tables: ['goal_plans', 'plan_runs']
   任务或评估。
 - 迟到结果：技能返回后重新核对计划状态与目标版本；过期即丢弃，且
   `EvaluationService.save` 自身在同一事务内复核版本，双保险。
+- 目标升版：`GoalService.patch` 确认硬条件变化后，在同一写事务内把该目标
+  `goal_plans` 中 `state IN ('ready','running','paused')` 的记录置为
+  `obsolete`（`0016_plans.sql` 无 `updated_at` 列，故只改 `state`）；随后
+  `_late_guard` 先核对目标版本再判 `obsolete`，迟到结果仍报 `stale_version`。
+  P2 返工（2026-12-15）验证：`python -m pytest tests/test_ys19_planner.py -q`
+  → 20 passed。

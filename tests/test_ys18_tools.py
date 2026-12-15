@@ -292,7 +292,13 @@ class SkillRunFixture(unittest.TestCase):
         body.update(overrides)
         return body
 
-    def counting_runner(self, calls: list[str], **kwargs: Any) -> SkillRunner:
+    def counting_runner(
+        self,
+        calls: list[str],
+        *,
+        job_overrides: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> SkillRunner:
         """用计数处理函数替换两个只读工具，其他行为与生产一致。"""
         base = default_registry()
         registry = ToolRegistry()
@@ -306,6 +312,8 @@ class SkillRunFixture(unittest.TestCase):
             "salary": "20-30K",
             "skills": ["Python", "FastAPI"],
         }
+        if job_overrides:
+            job_data.update(job_overrides)
 
         def make_handler(name: str, data: dict[str, Any]):
             def handler(payload: dict[str, Any]) -> dict[str, Any]:
@@ -349,7 +357,58 @@ class SkillRunnerTest(SkillRunFixture):
         self.assertEqual(stored[0]["goal_id"], self.goal["id"])
         self.assertEqual(stored[0]["score"], result["score"])
         self.assertEqual(stored[0]["goal_version"], self.goal["version"])
-        self.assertIn("job.location=杭州·西湖区", stored[0]["reasons"][0])
+        self.assertEqual(
+            stored[0]["reasons"][0]["evidence"],
+            {"field": "job.location", "value": "杭州·西湖区"},
+        )
+        self.assertEqual(stored[0]["reasons"][0]["matched"], True)
+        self.assertEqual(stored[0]["reasons"][0]["kind"], "match")
+
+    def test_mismatch_reasons_marked_false_and_kind_mismatch(self):
+        calls: list[str] = []
+        runner = self.counting_runner(
+            calls,
+            job_overrides={"location": "北京·朝阳区", "degree": "硕士"},
+        )
+        result = runner.run(self.body())
+        location = [
+            item for item in result["reasons"] if item["evidence"]["field"] == "job.location"
+        ]
+        self.assertEqual(len(location), 1)
+        self.assertIs(location[0]["matched"], False)
+        self.assertEqual(location[0]["kind"], "mismatch")
+        degree = [
+            item for item in result["reasons"] if item["evidence"]["field"] == "job.degree"
+        ]
+        self.assertEqual(len(degree), 1)
+        self.assertIs(degree[0]["matched"], False)
+        self.assertEqual(degree[0]["kind"], "mismatch")
+        stored = self.service.list_for_job(self.job_id)["evaluations"]
+        self.assertEqual(stored[0]["reasons"][0]["matched"], False)
+        self.assertEqual(stored[0]["reasons"][0]["kind"], "mismatch")
+
+    def test_insufficient_reasons_marked_kind_insufficient(self):
+        calls: list[str] = []
+        runner = self.counting_runner(
+            calls,
+            job_overrides={"location": None, "degree": None},
+        )
+        result = runner.run(self.body())
+        insufficient = [
+            item for item in result["reasons"] if item["kind"] == "insufficient"
+        ]
+        self.assertEqual(len(insufficient), 2)
+        for item in insufficient:
+            self.assertIsNone(item["matched"])
+        self.assertIn("job.location", result["unknown"])
+        self.assertIn("job.degree", result["unknown"])
+        stored = self.service.list_for_job(self.job_id)["evaluations"]
+        stored_insufficient = [
+            item for item in stored[0]["reasons"] if item["kind"] == "insufficient"
+        ]
+        self.assertEqual(len(stored_insufficient), 2)
+        for item in stored_insufficient:
+            self.assertIsNone(item["matched"])
 
     def test_missing_job_id_returns_missing_input_without_tool_calls(self):
         calls: list[str] = []
