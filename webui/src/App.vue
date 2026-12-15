@@ -168,23 +168,23 @@ onBeforeUnmount(() => {
   <div class="h-screen flex flex-col">
     <header
       v-if="!engine.isFullscreen"
-      class="flex items-center gap-3 px-6 py-3.5 border-b border-bg-border bg-bg-panel shrink-0"
+      class="flex items-center gap-2 px-3 sm:px-4 sm:gap-3 h-[var(--header-h)] border-b border-bg-border bg-bg-panel shrink-0"
     >
       <img
         :src="yunsunIcon"
-        alt="云隼"
+        alt=""
         class="w-8 h-8 rounded-xl shrink-0 select-none"
         draggable="false"
       />
       <div class="flex items-baseline gap-2 min-w-0">
         <h1 class="text-base font-semibold text-fg leading-tight shrink-0">云隼</h1>
-        <span v-if="currentPlatformName" class="text-[11px] text-fg-subtle truncate">
+        <span v-if="currentPlatformName" class="text-xs text-fg-muted truncate">
           {{ currentPlatformName }}
         </span>
       </div>
       <div class="flex-1"></div>
       <button
-        class="w-8 h-8 rounded-full border border-bg-border text-fg-muted hover:text-fg hover:bg-bg-raised transition-colors flex items-center justify-center shrink-0"
+        class="w-8 h-8 rounded-lg text-fg-muted hover:text-fg hover:bg-bg-raised transition-colors flex items-center justify-center shrink-0"
         title="使用引导"
         aria-label="使用引导"
         @click="showTour = true"
@@ -207,7 +207,8 @@ onBeforeUnmount(() => {
         </svg>
       </button>
       <button
-        class="flex items-center gap-1.5 text-[12px] px-3 py-1.5 rounded-full border border-bg-border text-fg-muted hover:text-fg hover:bg-bg-raised transition-colors shrink-0"
+        class="flex items-center gap-1.5 text-xs px-2 h-8 rounded-lg text-fg-muted hover:text-fg hover:bg-bg-raised transition-colors shrink-0"
+        :aria-label="mode === 'light' ? '切换到深色' : '切换到浅色'"
         :title="mode === 'light' ? '切换到深色' : '切换到浅色'"
         @click="toggle"
       >
@@ -242,7 +243,7 @@ onBeforeUnmount(() => {
           <circle cx="12" cy="12" r="4.5" />
           <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
         </svg>
-        <span>{{ mode === "light" ? "深色" : "浅色" }}</span>
+        <span class="hidden sm:inline">{{ mode === "light" ? "深色" : "浅色" }}</span>
       </button>
       <!-- 连接状态：状态位，不可点 -->
       <ConnectionIndicator />
@@ -269,12 +270,12 @@ onBeforeUnmount(() => {
     <UpdateNotice v-if="!engine.isFullscreen" />
 
     <main class="flex-1 min-h-0 overflow-hidden flex">
-      <!-- 左侧悬浮导航栏（ADR-0018） -->
+      <!-- 常驻导航：窄屏使用短标签，不改变内容区宽度 -->
       <NavRail v-if="!engine.isFullscreen" />
 
       <!-- 内容区：平台标签 + 当前页 -->
       <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <div v-if="!engine.isFullscreen && activePage !== 'settings'" class="px-4 pt-3 shrink-0">
+        <div v-if="!engine.isFullscreen && activePage !== 'settings'" class="px-4 pt-2 shrink-0">
           <TaskTabs />
         </div>
         <div class="flex-1 min-h-0 overflow-hidden">

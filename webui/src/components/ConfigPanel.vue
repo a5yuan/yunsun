@@ -229,7 +229,7 @@ async function confirmReset() {
 </script>
 
 <template>
-  <aside id="config-panel" class="card p-5 w-full h-full flex flex-col gap-5 overflow-hidden lg:overflow-y-auto">
+  <aside id="config-panel" class="card p-3 w-full h-full flex flex-col gap-3 overflow-y-auto [&>*]:shrink-0">
     <div class="flex items-start justify-between gap-2">
       <div>
         <div class="flex items-center gap-2 mb-0.5">
@@ -244,7 +244,6 @@ async function confirmReset() {
             恢复默认
           </button>
         </div>
-        <p class="text-xs text-fg-subtle">设置后点击右侧「启动助手」</p>
       </div>
       <!-- 折叠手柄：箭头指向左侧（折叠后方向是反向） -->
       <button
@@ -273,7 +272,7 @@ async function confirmReset() {
 
     <!-- 平台：决定当前查看 / 启动的目标平台 -->
     <div>
-      <label class="field-label">平台</label>
+      <label class="field-label">来源平台</label>
       <GlassSelect
         :model-value="engine.params.site"
         :options="platformOptions"
@@ -283,7 +282,7 @@ async function confirmReset() {
     </div>
 
     <!-- 关键词搜索路线开关 -->
-    <div id="keyword-search-card" class="rounded-xl bg-bg-raised/60 border border-bg-border p-3">
+    <div id="keyword-search-card" class="rounded-xl bg-bg-raised/60 border border-bg-border px-3 py-2">
       <label class="flex items-center justify-between cursor-pointer">
         <span class="text-sm font-medium text-fg">关键词搜索</span>
         <GlassToggle
@@ -294,10 +293,10 @@ async function confirmReset() {
       <p class="text-[11px] text-fg-subtle mt-1.5 leading-relaxed">
         {{
           caps.requiresKeyword
-            ? "这个平台只支持关键词检索，已固定开启"
+            ? "此平台需要关键词"
             : engine.params.keyword_search
-              ? "开启：输入关键词后自动跳转到搜索页辅助分析"
-              : "关闭：手动模式，请在浏览器中自行搜索后再运行助手"
+              ? "启动后自动搜索下方关键词"
+              : "请先在浏览器中搜索，再启动助手"
         }}
       </p>
     </div>
@@ -305,7 +304,7 @@ async function confirmReset() {
     <!-- 搜索关键词（关键词路线，必填） -->
     <div v-if="engine.params.keyword_search">
       <label class="field-label">
-        搜索岗位 <span class="text-danger">*</span>
+        岗位关键词 <span class="text-danger">*</span>
       </label>
       <input
         v-model="engine.params.query"
@@ -318,7 +317,7 @@ async function confirmReset() {
       <!-- 推荐检索词：小红书这类笔记平台，检索词直接决定来的是招聘方还是求职者。
            「Agent开发」搜出来的几乎全是入职日记和面经，点一下换成「Agent 招聘」。 -->
       <div v-if="suggestedQueries.length" class="mt-2">
-        <p class="text-[11px] text-fg-subtle mb-1.5">推荐检索词（实测招来的多是招聘帖）</p>
+        <p class="text-[11px] text-fg-subtle mb-1.5">推荐关键词</p>
         <div class="flex flex-wrap gap-1.5">
           <button
             v-for="q in suggestedQueries"
@@ -333,7 +332,6 @@ async function confirmReset() {
           </button>
         </div>
       </div>
-      <p class="text-[11px] text-fg-subtle mt-1">必填，提交后自动跳转到对应搜索结果页</p>
     </div>
 
     <!-- 城市（仅关键词路线，且平台支持） -->
@@ -613,8 +611,12 @@ async function confirmReset() {
   cursor: not-allowed;
 }
 .chip-active {
-  background: var(--primary);
-  border-color: transparent;
-  color: var(--primary-foreground, #fff);
+  background: #E5F7EF;
+  border-color: #6BCBA6;
+  color: #26332F;
+}
+.dark #config-panel .chip-active {
+  background: #23463c;
+  color: #E5F7EF;
 }
 </style>

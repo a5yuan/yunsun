@@ -17,7 +17,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { api, type Goal } from "@/api";
 import { useNav } from "@/composables/useNav";
-import { GlassButton, GlassCard } from "@/ui";
+import HomeFlight from "./HomeFlight.vue";
 import {
   createRequestGuard,
   normalizeSnapshot,
@@ -33,7 +33,7 @@ const activeGoalId = ref("");
 const snapshot = ref<WorkspaceSnapshot | null>(null);
 const loading = ref(false);
 const loadError = ref("");
-const goalsLoaded = ref(false);
+const goalError = ref("");
 
 const guard = createRequestGuard();
 
@@ -79,12 +79,11 @@ async function loadGoals() {
     const res = await api.getGoals();
     if (!res.ok) throw new Error(res.error || "目标读取失败");
     goals.value = res.goals || [];
-    goalsLoaded.value = true;
+    goalError.value = "";
   } catch (e) {
     // 目标读不到不影响手动视图：首页仍要能看未归类结果
     goals.value = [];
-    goalsLoaded.value = true;
-    loadError.value = e instanceof Error ? e.message : String(e);
+    goalError.value = e instanceof Error ? e.message : String(e);
   }
 }
 
@@ -130,7 +129,8 @@ async function selectGoal(goalId: string) {
 
 function retry() {
   loadError.value = "";
-  void loadGoals().then(() => loadSnapshot());
+  if (goalError.value) void refreshHome();
+  else void loadSnapshot();
 }
 
 function openJobs() {
@@ -166,198 +166,213 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener("boss:goal-saved", onGoalSavedElsewhere);
 });
+
+const nextStep = computed(() => {
+  const data = snapshot.value;
+  if (!data && loadError.value) return { title: "暂时无法读取首页", label: "重新读取", run: retry };
+  if (!data || loading.value) return null;
+  if (sectionFailed("jobs")) return { title: "暂时无法读取岗位", label: "重新读取", run: retry };
+  if (!data.jobs.length) return { title: "还没有匹配的岗位", label: "去找岗位", run: openOperation };
+
+  const recommended = data.jobs.filter(job => job.source === "assistant").length;
+  const title = data.assistant && recommended
+    ? `为你推荐了 ${recommended} 个岗位`
+    : `找到 ${data.jobs.length} 个岗位`;
+  if (!data.assistant) return { title, label: "继续找岗位", run: openOperation };
+  if (!sectionFailed("pending") && data.pending.length) return { title, label: "去确认", run: openReview };
+  return { title, label: "查看岗位", run: openJobs };
+});
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col gap-4 overflow-y-auto p-4" data-testid="home-page">
-    <!-- 页头：目标名 + 版本 + 最近更新时间；没有目标就明说手动视图 -->
-    <GlassCard data-testid="home-header">
-      <div class="flex flex-wrap items-baseline gap-3">
-        <h1 class="text-base font-semibold text-fg">首页</h1>
-        <span v-if="activeGoal" class="text-xs text-fg-muted" data-testid="home-goal">
-          {{ activeGoal.title }} · v{{ activeGoal.version }}
-        </span>
-        <span v-else class="text-xs text-fg-muted" data-testid="home-manual">
-          未设目标，显示未归类的手动结果
-        </span>
-        <span class="text-xs text-fg-subtle" data-testid="home-asof">
-          快照时间 {{ localTime(snapshot?.asOf) }}
-        </span>
-        <span class="flex-1" />
-        <select
-          v-if="goals.length > 1"
-          class="rounded-md bg-bg-raised px-2 py-1 text-xs text-fg"
-          data-testid="home-goal-select"
-          :value="activeGoalId"
-          @change="selectGoal(($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">手动结果（未归类）</option>
-          <option v-for="g in goals" :key="g.id" :value="g.id">
-            {{ g.title }} · v{{ g.version }}
-          </option>
-        </select>
+  <div class="home" data-testid="home-page">
+    <div class="workspace">
+      <header data-testid="home-header">
+        <div class="toolbar">
+          <strong>首页</strong>
+          <select v-if="goals.length" aria-label="切换求职目标" data-testid="home-goal-select"
+            :value="activeGoalId" @change="selectGoal(($event.target as HTMLSelectElement).value)">
+            <option value="">手动结果（未归类）</option>
+            <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }} · v{{ g.version }}</option>
+          </select>
+          <span data-testid="home-asof">快照时间 {{ localTime(snapshot?.asOf) }}</span>
+        </div>
+        <div class="hero">
+          <HomeFlight class="flight" />
+          <div class="copy" aria-live="polite">
+            <p v-if="activeGoal" class="goal" data-testid="home-goal">
+              求职目标：{{ activeGoal.title }}{{ activeGoal.city ? ' · ' + activeGoal.city : '' }} · v{{ activeGoal.version }}
+            </p>
+            <p v-else-if="snapshot" data-testid="home-manual">未设目标，显示未归类的手动结果</p>
+            <template v-if="nextStep">
+              <h1>{{ nextStep.title }}</h1>
+              <p v-if="snapshot && snapshot.assistant === false" data-testid="home-no-model">未配置模型，手动结果仍可用。</p>
+              <button class="primary" @click="nextStep.run()">{{ nextStep.label }}</button>
+            </template>
+            <h1 v-else data-testid="home-loading">读取中…</h1>
+          </div>
+        </div>
+        <p v-if="snapshot?.versionStale" class="warning" data-testid="home-version-stale">
+          目标已被修改，已按最新版本 v{{ snapshot.version }} 重新读取。
+        </p>
+        <p v-if="loadError || goalError" class="warning" role="alert" data-testid="home-error">
+          {{ loadError || goalError }} <button data-testid="home-retry" @click="retry">重试</button>
+        </p>
+      </header>
+
+      <div class="columns">
+        <section data-testid="home-jobs">
+          <div class="heading">
+            <h2>推荐岗位</h2>
+            <span v-if="snapshot && !sectionFailed('jobs')">{{ snapshot.jobs.length }} 个</span>
+            <button data-testid="home-jobs-all" @click="openJobs">查看全部岗位</button>
+          </div>
+          <p v-if="sectionFailed('jobs')" class="warning" data-testid="home-jobs-error">
+            岗位区读取失败（{{ sectionError("jobs")?.code }}） <button @click="retry">重试</button>
+          </p>
+          <div v-else-if="snapshot && !snapshot.jobs.length" class="empty">
+            <svg width="46" height="46" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <rect x="5" y="12" width="35" height="26" rx="5" />
+              <path d="M16 12V9q0-3 3-3h7q3 0 3 3v3M5 21q13 5 21 3M21 22v5" />
+              <circle cx="34" cy="32" r="8" /><path d="m40 38 6 6" />
+            </svg>
+            <p>手动找到的岗位也会出现在这里。</p>
+            <button @click="openOperation">去找岗位</button>
+          </div>
+          <ul v-else>
+            <li v-for="job in snapshot?.jobs" :key="job.jobId">
+              <button class="entry job" data-testid="home-job-row" @click="openJobs">
+                <span class="details">
+                  <strong :title="job.title || job.jobId">{{ job.title || job.jobId }}</strong>
+                  <span>{{ [job.company, job.platform, sourceLabel(job.source)].filter(Boolean).join(' · ') }}</span>
+                </span>
+                <span class="score">{{ typeof job.score === 'number' ? '匹配 ' + job.score : '' }}</span>
+                <span :class="{ success: job.submitted }">{{ statusLabel(job) }}</span>
+              </button>
+            </li>
+          </ul>
+        </section>
+        <aside>
+          <section data-testid="home-pending">
+            <div class="heading">
+              <h2>待确认</h2>
+              <span v-if="snapshot && !sectionFailed('pending')">{{ snapshot.pending.length }} 项</span>
+              <button data-testid="home-pending-all" @click="openReview">去复核页</button>
+            </div>
+            <p v-if="sectionFailed('pending')" class="warning" data-testid="home-pending-error">
+              待确认区读取失败（{{ sectionError("pending")?.code }}） <button @click="retry">重试</button>
+            </p>
+            <p v-else-if="snapshot && !snapshot.pending.length" class="quiet">没有待确认事项。</p>
+            <ul v-else>
+              <li v-for="item in snapshot?.pending" :key="item.approvalId">
+                <button class="entry" data-testid="home-pending-row" @click="openReview">
+                  <strong>{{ item.reason }}</strong>
+                  <span v-if="item.target">{{ item.target }}</span>
+                  <span>{{ localTime(item.createdAt) }}</span>
+                  <span v-if="item.expired" class="warning">已失效，需重新确认</span>
+                </button>
+              </li>
+            </ul>
+          </section>
+          <section data-testid="home-progress">
+            <div class="heading">
+              <h2>进展</h2>
+              <span v-if="snapshot && !sectionFailed('progress')">{{ snapshot.progress.length }} 个任务</span>
+              <button data-testid="home-progress-all" @click="openOperation">看任务</button>
+            </div>
+            <p v-if="sectionFailed('progress')" class="warning" data-testid="home-progress-error">
+              进展区读取失败（{{ sectionError("progress")?.code }}） <button @click="retry">重试</button>
+            </p>
+            <p v-else-if="snapshot && !snapshot.progress.length" class="quiet">还没有进行中的任务。</p>
+            <ul v-else>
+              <li v-for="task in snapshot?.progress" :key="task.taskId">
+                <button class="entry" data-testid="home-progress-row" @click="openOperation">
+                  <strong class="task" :title="task.taskId">{{ task.taskId }}</strong>
+                  <span>{{ stateLabel(task.state) }} · 已提交 {{ task.done }} / {{ task.total }}</span>
+                  <progress v-if="task.total > 0" :value="task.done" :max="task.total" aria-label="提交进度" />
+                  <span v-if="task.blockedReason" class="warning">阻塞：{{ task.blockedReason }}</span>
+                </button>
+              </li>
+            </ul>
+          </section>
+        </aside>
       </div>
-
-      <!-- 无模型：说清楚能做/不能做，不开配置弹窗（YS-20） -->
-      <p
-        v-if="snapshot && snapshot.assistant === false"
-        class="mt-2 text-xs text-fg-subtle"
-        data-testid="home-no-model"
-      >
-        未配置模型，手动结果仍可用。智能推荐会为空，手动岗位、待确认和进展照常显示。
-      </p>
-      <p
-        v-if="snapshot && snapshot.versionStale"
-        class="mt-2 text-xs text-amber-500"
-        data-testid="home-version-stale"
-      >
-        目标已被修改，已按最新版本 v{{ snapshot.version }} 重新读取。
-      </p>
-
-      <p
-        v-if="loadError"
-        class="mt-2 flex items-center gap-2 text-xs text-rose-500"
-        role="alert"
-        data-testid="home-error"
-      >
-        <span>{{ loadError }}</span>
-        <GlassButton size="sm" variant="ghost" data-testid="home-retry" @click="retry">
-          重试
-        </GlassButton>
-      </p>
-      <p v-else-if="loading" class="mt-2 text-xs text-fg-subtle" data-testid="home-loading">
-        读取中…
-      </p>
-    </GlassCard>
-
-    <!-- 三区：推荐岗位 / 待确认 / 进展 -->
-    <div class="grid gap-4 lg:grid-cols-3">
-      <!-- 推荐岗位 -->
-      <GlassCard data-testid="home-jobs">
-        <div class="flex items-baseline gap-2">
-          <h2 class="text-sm font-semibold text-fg">推荐岗位</h2>
-          <span class="text-xs text-fg-subtle">{{ snapshot?.jobs.length || 0 }} 个</span>
-          <span class="flex-1" />
-          <GlassButton size="sm" variant="ghost" data-testid="home-jobs-all" @click="openJobs">
-            查看全部岗位
-          </GlassButton>
-        </div>
-        <p
-          v-if="sectionFailed('jobs')"
-          class="mt-2 text-xs text-rose-500"
-          data-testid="home-jobs-error"
-        >
-          岗位区读取失败（{{ sectionError("jobs")?.code }}），其它区仍可用
-        </p>
-        <p v-else-if="!loading && !snapshot?.jobs.length" class="mt-2 text-xs text-fg-subtle">
-          没有匹配岗位。手动找到的岗位也会出现在这里。
-        </p>
-        <ul class="mt-2 flex flex-col gap-2">
-          <li
-            v-for="job in snapshot?.jobs || []"
-            :key="job.jobId"
-            class="cursor-pointer rounded-md px-2 py-1 hover:bg-bg-raised"
-            data-testid="home-job-row"
-            @click="openJobs"
-          >
-            <div class="flex items-baseline gap-2">
-              <span class="truncate text-xs text-fg">{{ job.title || job.jobId }}</span>
-              <span class="text-[11px] text-fg-subtle">{{ sourceLabel(job.source) }}</span>
-              <span class="flex-1" />
-              <span class="text-[11px] text-fg-subtle">{{ job.platform || "—" }}</span>
-            </div>
-            <div class="flex items-baseline gap-2 text-[11px] text-fg-subtle">
-              <span>{{ statusLabel(job) }}</span>
-              <span v-if="typeof job.score === 'number'">匹配 {{ job.score }}</span>
-            </div>
-          </li>
-        </ul>
-      </GlassCard>
-
-      <!-- 待确认 -->
-      <GlassCard data-testid="home-pending">
-        <div class="flex items-baseline gap-2">
-          <h2 class="text-sm font-semibold text-fg">待确认</h2>
-          <span class="text-xs text-fg-subtle">{{ snapshot?.pending.length || 0 }} 项</span>
-          <span class="flex-1" />
-          <GlassButton size="sm" variant="ghost" data-testid="home-pending-all" @click="openReview">
-            去复核页
-          </GlassButton>
-        </div>
-        <p
-          v-if="sectionFailed('pending')"
-          class="mt-2 text-xs text-rose-500"
-          data-testid="home-pending-error"
-        >
-          待确认区读取失败（{{ sectionError("pending")?.code }}），其它区仍可用
-        </p>
-        <p v-else-if="!loading && !snapshot?.pending.length" class="mt-2 text-xs text-fg-subtle">
-          没有待确认事项。
-        </p>
-        <!-- 首页不提供批量同意：点一行只是跳到原任务 -->
-        <ul class="mt-2 flex flex-col gap-2">
-          <li
-            v-for="item in snapshot?.pending || []"
-            :key="item.approvalId"
-            class="cursor-pointer rounded-md px-2 py-1 hover:bg-bg-raised"
-            data-testid="home-pending-row"
-            @click="openReview"
-          >
-            <div class="flex items-baseline gap-2">
-              <span class="truncate text-xs text-fg">{{ item.reason }}</span>
-              <span class="flex-1" />
-              <span class="text-[11px] text-fg-subtle">{{ localTime(item.createdAt) }}</span>
-            </div>
-            <div class="flex items-baseline gap-2 text-[11px] text-fg-subtle">
-              <span v-if="item.target">{{ item.target }}</span>
-              <span v-if="item.expired" class="text-amber-500">已失效，需重新确认</span>
-            </div>
-          </li>
-        </ul>
-      </GlassCard>
-
-      <!-- 进展 -->
-      <GlassCard data-testid="home-progress">
-        <div class="flex items-baseline gap-2">
-          <h2 class="text-sm font-semibold text-fg">进展</h2>
-          <span class="text-xs text-fg-subtle">{{ snapshot?.progress.length || 0 }} 个任务</span>
-          <span class="flex-1" />
-          <GlassButton size="sm" variant="ghost" data-testid="home-progress-all" @click="openOperation">
-            看任务
-          </GlassButton>
-        </div>
-        <p
-          v-if="sectionFailed('progress')"
-          class="mt-2 text-xs text-rose-500"
-          data-testid="home-progress-error"
-        >
-          进展区读取失败（{{ sectionError("progress")?.code }}），其它区仍可用
-        </p>
-        <p v-else-if="!loading && !snapshot?.progress.length" class="mt-2 text-xs text-fg-subtle">
-          还没有进行中的任务。
-        </p>
-        <ul class="mt-2 flex flex-col gap-2">
-          <li
-            v-for="task in snapshot?.progress || []"
-            :key="task.taskId"
-            class="cursor-pointer rounded-md px-2 py-1 hover:bg-bg-raised"
-            data-testid="home-progress-row"
-            @click="openOperation"
-          >
-            <div class="flex items-baseline gap-2">
-              <span class="truncate text-xs text-fg">{{ task.taskId }}</span>
-              <span class="text-[11px] text-fg-subtle">{{ stateLabel(task.state) }}</span>
-              <span class="flex-1" />
-              <span class="text-[11px] text-fg-subtle">
-                已提交 {{ task.done }} / {{ task.total }}
-              </span>
-            </div>
-            <div v-if="task.blockedReason" class="text-[11px] text-amber-500">
-              阻塞：{{ task.blockedReason }}
-            </div>
-          </li>
-        </ul>
-      </GlassCard>
     </div>
   </div>
 </template>
+
+<style scoped>
+.home {
+  --paper: #fff;
+  --ink: #26332F;
+  --muted: #62736d;
+  --line: #e3ece8;
+  --mint: #F0FBF6;
+  --accent: #197455;
+  --warn: #a25118;
+  container-type: inline-size;
+  height: 100%;
+  width: 100%;
+  overflow-y: auto;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.dark .home {
+  --paper: #182320;
+  --ink: #eff9f5;
+  --muted: #abc1b9;
+  --line: #334a42;
+  --mint: #223d35;
+  --accent: #86debc;
+  --warn: #ffc187;
+  color-scheme: dark;
+}
+.dark .flight { opacity: .72; }
+.workspace { max-width: 1240px; margin: auto; padding: 16px clamp(16px, 3cqw, 40px) 36px; }
+.toolbar, .heading { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+.toolbar { margin-bottom: 14px; }
+.toolbar strong, h2 { font-size: 17px; color: var(--ink); font-weight: 650; }
+.toolbar span, .heading button { margin-left: auto; }
+select { max-width: 48%; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; color: var(--ink); }
+button { color: var(--accent); cursor: pointer; font-weight: 550; padding: 5px 0; }
+button:hover { text-decoration: underline; }
+:is(button, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hero { display: grid; grid-template-columns: 55% 45%; background: var(--mint); border-radius: 18px; overflow: hidden; }
+.flight { grid-area: 1 / 2; align-self: end; width: 100%; height: 100%; min-height: 0; }
+.copy { grid-area: 1 / 1; align-self: center; padding: 24px 0 24px clamp(20px, 3.5cqw, 46px); color: var(--muted); }
+h1 { color: var(--ink); font-weight: 650; font-size: clamp(23px, 3cqw, 34px); margin: 6px 0; line-height: 1.35; }
+.primary { background: #6BCBA6; color: #16362b; font-size: 14px; font-weight: 650; padding: 9px 23px; border-radius: 9px; margin-top: 13px; }
+.primary:hover { background: #80d9b7; text-decoration: none; }
+.columns { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(250px, 1fr); gap: 4cqw; margin-top: 24px; }
+.heading { border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+aside section + section { margin-top: 22px; }
+.quiet, .empty { color: var(--muted); padding: 20px 0; }
+.empty { display: grid; justify-items: center; gap: 9px; padding-top: 38px; }
+.empty svg { color: #64b79b; }
+li + li { border-top: 1px solid var(--line); }
+.entry, .details { display: grid; gap: 5px; min-width: 0; }
+.entry { width: 100%; padding: 14px 4px; text-align: left; font-size: 12px; font-weight: 400; color: var(--muted); }
+.entry:hover { background: var(--mint); text-decoration: none; }
+.entry strong { color: var(--ink); font-size: 14px; font-weight: 600; }
+.job { grid-template-columns: minmax(0, 1fr) 72px 86px; align-items: center; text-align: right; }
+.details { text-align: left; }
+.details strong { font-size: 15px; }
+.details > *, .task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.score, .success { color: var(--accent); font-weight: 600; }
+.warning { color: var(--warn); padding-top: 6px; }
+progress { width: 100%; height: 6px; accent-color: #55bc96; }
+@container (max-width: 720px) {
+  .columns { grid-template-columns: minmax(0, 1fr); }
+  .hero { grid-template-columns: 62% 38%; }
+}
+@container (max-width: 460px) {
+  .hero { grid-template-columns: 1fr; }
+  .flight { grid-area: 2 / 1; width: 62%; justify-self: end; }
+  .copy { padding: 18px 18px 0; }
+  .job { grid-template-columns: minmax(0, 1fr) auto; }
+  .details { grid-row: span 2; }
+}
+</style>

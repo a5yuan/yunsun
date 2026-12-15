@@ -1,111 +1,82 @@
-/* ============================================================
- * 毛玻璃设计令牌（本项目原创）
- * 双色调：light（默认）/ dark，全部以 CSS 变量暴露，便于换肤 / 插件化
- * 通过给 <html> 添加 .dark 切换深色
- * ============================================================ */
-
+/* 云隼主题：保留 glass 变量名供现有组件和 Tailwind 共用。 */
 :root {
-  /* 声明本应用自管配色，避免内核（WebView2 等）自动暗化/反色 */
   color-scheme: light;
-
-  /* 形状 / 动效（与主题无关） */
   --radius-sm: 10px;
   --radius-md: 14px;
   --radius-lg: 20px;
   --radius-pill: 999px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --dur: 240ms;
+  --dur: 180ms;
+  --header-h: 52px;
 
-  /* ===== Light 主题（默认） ===== */
-  --app-bg: #eef0f3;
-  --bg-base: #eef0f3;
-  --bg-panel: #ffffff;
-  --bg-raised: #f3f4f6;
-  --bg-border: rgba(17, 17, 19, 0.1);
+  --app-bg: #fff;
+  --bg-base: var(--app-bg);
+  --bg-panel: #fff;
+  --nav-bg: #f7fbf9;
+  --bg-raised: #f3f8f6;
+  --bg-border: #e5eeea;
 
-  --fg: rgba(17, 17, 19, 0.96);
-  --fg-muted: rgba(17, 17, 19, 0.58);
-  --fg-subtle: rgba(17, 17, 19, 0.4);
+  --fg: #26332f;
+  --fg-muted: #4b6058;
+  --fg-subtle: #596e65;
 
-  --accent: #18181b;
-  --accent-fg: #ffffff;
-  --danger: #e5484d;
-  --success: #2f9e63;
-  /* 状态色（ADR-0013）：运行中用蓝。accent 是近黑，和「选中标签」分不开 */
-  --status-running: #378add;
-  /* 日志警告色：amber-500 在浅底上偏亮，这里用更稳的琥珀 */
-  --warning: #ba7517;
+  /* 薄荷色只用于点缀，文字、焦点和实心按钮使用对比度更高的强调色。 */
+  --mint: #6bcba6;
+  --accent: #11674d;
+  --accent-fg: #fff;
+  --danger: #b52e39;
+  --success: #16704b;
+  --status-running: #226bb1;
+  --warning: #935809;
 
-  /* 实心主按钮：默认与 hover 成对反转（背景、文字互换，避免 hover 白底白字） */
   --btn-solid-bg: var(--accent);
   --btn-solid-fg: var(--accent-fg);
-  --btn-solid-bg-hover: var(--accent-fg);
-  --btn-solid-fg-hover: var(--accent);
+  --btn-solid-bg-hover: #0b553f;
+  --btn-solid-fg-hover: var(--accent-fg);
 
-  --glass-bg: rgba(255, 255, 255, 0.55);
-  --glass-bg-hover: rgba(255, 255, 255, 0.72);
-  --glass-bg-active: rgba(255, 255, 255, 0.9);
-  --glass-border: rgba(17, 17, 19, 0.08);
-  --glass-border-hover: rgba(17, 17, 19, 0.16);
-  --glass-highlight: rgba(255, 255, 255, 0.75);
-  --glass-blur: 18px;
-  --glass-shadow: 0 12px 32px -14px rgba(17, 17, 19, 0.22);
+  --glass-bg: var(--bg-panel);
+  --glass-bg-hover: #edf6f2;
+  --glass-bg-active: #e5f7ef;
+  --glass-border: var(--bg-border);
+  --glass-border-hover: #a9c4b8;
+  --glass-highlight: transparent;
+  --glass-blur: 0px;
+  --glass-shadow: 0 2px 8px rgba(27, 77, 57, 0.04);
 
-  /* 滚动条：跟随主题切换；用相对灰度，避免 light 下"白底白条" */
-  --scrollbar-thumb: rgba(17, 17, 19, 0.22);
-  --scrollbar-thumb-hover: rgba(17, 17, 19, 0.36);
+  --scrollbar-thumb: rgba(38, 51, 47, 0.23);
+  --scrollbar-thumb-hover: rgba(38, 51, 47, 0.4);
   --scrollbar-size: 9px;
-
-  /* 顶栏高度默认值；App.vue 启动后由 ResizeObserver 测得真实高度并覆盖 */
-  --header-h: 56px;
 }
 
 :root.dark {
   color-scheme: dark;
+  --app-bg: #101815;
+  --bg-panel: #17221e;
+  --nav-bg: #131e1a;
+  --bg-raised: #203029;
+  --bg-border: #2e4038;
 
-  /* ===== Dark 主题 ===== */
-  --app-bg: #0a0a0b;
-  --bg-base: #0a0a0b;
-  --bg-panel: #101012;
-  --bg-raised: #17171a;
-  --bg-border: rgba(255, 255, 255, 0.1);
+  --fg: #edf7f2;
+  --fg-muted: #bbcec5;
+  --fg-subtle: #9ab3a7;
+  --accent: #89dfbb;
+  --accent-fg: #10261e;
+  --danger: #ff8991;
+  --success: #70dda0;
+  --status-running: #78b9ff;
+  --warning: #f4bd66;
+  --btn-solid-bg-hover: #a6ebcf;
 
-  --fg: rgba(255, 255, 255, 0.95);
-  --fg-muted: rgba(255, 255, 255, 0.55);
-  --fg-subtle: rgba(255, 255, 255, 0.38);
-
-  --accent: #ffffff;
-  --accent-fg: #0a0a0b;
-  --danger: #ff5a5f;
-  --success: #4ade80;
-  /* 与 dark 下的 success / danger 一样提亮一档，保证深底可读 */
-  --status-running: #378add;
-  --warning: #e0a23a;
-
-  --btn-solid-bg: var(--accent);
-  --btn-solid-fg: var(--accent-fg);
-  --btn-solid-bg-hover: var(--accent-fg);
-  --btn-solid-fg-hover: var(--accent);
-
-  --glass-bg: rgba(255, 255, 255, 0.045);
-  --glass-bg-hover: rgba(255, 255, 255, 0.075);
-  --glass-bg-active: rgba(255, 255, 255, 0.1);
-  --glass-border: rgba(255, 255, 255, 0.1);
-  --glass-border-hover: rgba(255, 255, 255, 0.18);
-  --glass-highlight: rgba(255, 255, 255, 0.14);
-  --glass-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.6);
-
-  /* 滚动条（dark）：淡白拇指，hover 加深 */
-  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
-  --scrollbar-size: 9px;
+  --glass-bg-hover: #21362e;
+  --glass-bg-active: #234537;
+  --glass-border-hover: #4e7061;
+  --glass-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+  --scrollbar-thumb: rgba(237, 247, 242, 0.22);
+  --scrollbar-thumb-hover: rgba(237, 247, 242, 0.36);
 }
 
-/* 通用玻璃表面工具类 */
 .glass-surface {
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
-  backdrop-filter: blur(var(--glass-blur)) saturate(140%);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(140%);
-  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+  box-shadow: var(--glass-shadow);
 }

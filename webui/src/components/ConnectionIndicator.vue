@@ -27,14 +27,14 @@ const hint =
 
 <template>
   <span
-    class="flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full shrink-0"
-    :class="connected ? 'bg-emerald-500/15 text-emerald-600' : 'bg-bg-raised text-fg-subtle'"
+    class="flex items-center gap-1.5 text-xs shrink-0"
+    :class="connected ? 'text-brand' : 'text-fg-muted'"
     :title="hint"
     data-testid="connection-indicator"
   >
     <span
       class="w-1.5 h-1.5 rounded-full shrink-0"
-      :class="connected ? 'bg-emerald-500' : 'bg-fg-subtle'"
+      :class="connected ? 'bg-[var(--mint)]' : 'bg-fg-subtle'"
     ></span>
     {{ label }}
   </span>

@@ -66,7 +66,7 @@ onBeforeUnmount(onDragEnd);
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col min-h-0 overflow-hidden p-4 gap-3">
+  <div class="flex h-full w-full flex-col min-h-0 overflow-hidden p-3 gap-2">
     <div class="flex shrink-0 items-center justify-between gap-2">
       <div role="group" aria-label="操作视图" class="flex rounded-lg bg-bg-raised p-1 gap-1">
         <button
@@ -74,8 +74,8 @@ onBeforeUnmount(onDragEnd);
           :key="key"
           type="button"
           :aria-pressed="view === key"
-          class="rounded-md px-3 py-1.5 text-sm font-medium focus-visible:ring-2 focus-visible:ring-brand"
-          :class="view === key ? 'bg-brand/15 text-brand' : 'text-fg-muted hover:text-fg'"
+          class="rounded-md px-3 py-1 text-sm font-medium focus-visible:ring-2 focus-visible:ring-brand"
+          :class="view === key ? 'bg-[#E5F7EF] text-[#26332F] dark:bg-[#23463C] dark:text-[#E5F7EF]' : 'text-fg-muted hover:text-fg'"
           @click="key === 'manual' ? showManual() : (view = key)"
         >
           {{ label }}
@@ -103,7 +103,7 @@ onBeforeUnmount(onDragEnd);
       <PreferencesPanel />
     </section>
 
-    <div v-show="view === 'manual'" id="op-split-container" ref="split" class="flex flex-1 w-full gap-4 min-h-0">
+    <div v-show="view === 'manual'" id="op-split-container" ref="split" class="flex flex-1 w-full gap-2 min-h-0">
       <!-- 左侧配置面板 -->
       <div
         ref="configPanel"
@@ -124,7 +124,7 @@ onBeforeUnmount(onDragEnd);
       </div>
 
       <!-- 右侧：运行控制条 + 实时日志 -->
-      <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0 gap-4">
+      <div class="flex flex-1 flex-col overflow-hidden min-w-0 min-h-0 gap-2">
         <ControlBar />
         <div class="flex-1 min-h-0 flex flex-col">
           <LogConsole />

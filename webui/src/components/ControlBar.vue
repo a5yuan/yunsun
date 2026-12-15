@@ -29,7 +29,7 @@ const retryHint = computed(() => {
   const stage = engine.activeTask?.failedStage;
   if (stage === "screen") return "只重跑 AI 筛选，不重新采集";
   if (stage === "fill") return "只重跑批量填充，不重新采集";
-  return "后端未提供失败段，将重试整条任务";
+  return "无法确定出错步骤，将从头重试";
 });
 
 const metrics = [
@@ -44,12 +44,10 @@ const metrics = [
 </script>
 
 <template>
-  <div id="control-bar-main" class="card py-2.5 px-4 relative overflow-hidden shrink-0">
-    <div class="flex items-center gap-3 flex-wrap sm:flex-nowrap">
-      <div class="flex-1 min-w-0"></div>
-
+  <div id="control-bar-main" class="card py-2 px-3 relative overflow-hidden shrink-0">
+    <div class="flex items-center gap-2 flex-wrap">
       <!-- 运行状态与进度文字：状态不是视图，放右侧跟状态点并排 -->
-      <div class="flex items-center gap-2 text-xs shrink-0">
+      <div class="flex flex-1 flex-wrap items-center gap-2 text-xs min-w-[100px]">
         <StatusDot :visual="dotVisual" size="md" />
         <span class="font-medium text-fg-muted">
           {{ engine.statusLabel }}
@@ -133,7 +131,7 @@ const metrics = [
       <!-- 继续（暂停时可见） -->
       <button
         v-if="engine.state === 'paused'"
-        class="btn-primary !py-1 !px-2.5 text-xs"
+        class="rounded-lg bg-[#6BCBA6] text-[#26332F] px-4 py-2 text-sm font-semibold hover:brightness-95 disabled:opacity-50"
         title="继续采集"
         @click="engine.resume(engine.activeTask?.taskId)"
       >
@@ -155,7 +153,7 @@ const metrics = [
       <button
         id="start-btn"
         v-if="!engine.running && engine.state !== 'paused'"
-        class="btn-primary !py-1 !px-2.5 text-xs"
+        class="rounded-lg bg-[#6BCBA6] text-[#26332F] px-4 py-2 text-sm font-semibold hover:brightness-95 disabled:opacity-50"
         :disabled="!engine.canStart"
         :title="
           engine.params.keyword_search && !engine.params.query?.trim()

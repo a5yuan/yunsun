@@ -37,11 +37,16 @@ const mode = ref<"new" | "existing">("new");
 // 编辑或发起检索后收起；用户仍可显式展开，保留文件、筛选和读取状态。
 const showSnapshot = ref(true);
 
+function readError(e: unknown) {
+  const message = e instanceof Error ? e.message : String(e);
+  return /\/api\/|Failed to fetch|^\d{3} /i.test(message) ? "暂时无法读取，请稍后重试" : message;
+}
+
 const ENTRY_CLASS =
   "rounded-lg border px-3 py-1.5 text-xs transition-colors disabled:opacity-50";
 const entryClass = (target: "new" | "existing") =>
   mode.value === target
-    ? `${ENTRY_CLASS} border-brand text-brand`
+    ? `${ENTRY_CLASS} border-[#6BCBA6] bg-[#E5F7EF] text-[#26332F] dark:bg-[#23463C] dark:text-[#E5F7EF]`
     : `${ENTRY_CLASS} border-bg-border text-fg-muted hover:text-fg`;
 
 // ============================================================================
@@ -94,7 +99,7 @@ const platformName = (name: string) =>
   platforms.value.find((p) => p.name === name)?.display_name || name;
 
 function formatUpdated(ts: number | null | undefined): string {
-  if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "本地快照没有这一项";
+  if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "暂无公司信息";
   const d = new Date(ts * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
@@ -132,7 +137,7 @@ async function loadLibrary(reset: boolean) {
     nextCursor.value = r.next_cursor || null;
     loaded.value = true;
   } catch (e: any) {
-    if (gen === listSeq) error.value = String(e?.message || e);
+    if (gen === listSeq) error.value = readError(e);
   } finally {
     if (gen === listSeq) {
       loading.value = false;
@@ -232,7 +237,7 @@ async function selectRow(it: LibraryJob) {
     drawerRef.value?.receiveDetail(key, (r?.detail ?? null) as Record<string, unknown> | null);
   } catch (e: any) {
     if (gen === detailSeq && selected.value?.job_id === key) {
-      detailError.value = String(e?.message || e);
+      detailError.value = readError(e);
     }
   }
 }
@@ -249,7 +254,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
 </script>
 
 <template>
-  <div class="h-full w-full p-4 min-h-0 flex flex-col gap-2 overflow-y-auto">
+  <div class="h-full w-full p-3 min-h-0 flex flex-col gap-2 overflow-y-auto">
     <!-- 两个同级入口：找新岗位 / 查已有岗位 -->
     <div class="flex items-center gap-2 shrink-0" role="tablist" data-testid="jobs-entries">
       <button
@@ -273,7 +278,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
         查已有岗位
       </button>
       <p class="ml-auto text-[11px] text-fg-subtle">
-        找新岗位走平台检索；查已有岗位只在本地库里查
+        新岗位来自所选平台，已有岗位保存在本机
       </p>
     </div>
 
@@ -320,7 +325,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
         <button
           type="button"
           data-testid="library-search"
-          class="rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+          class="rounded-lg bg-[#6BCBA6] px-4 py-1.5 text-sm font-semibold text-[#26332F] hover:brightness-95 disabled:opacity-50"
           :disabled="loading"
           @click="reloadFromFilters"
         >
@@ -345,7 +350,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
       </div>
 
       <p class="text-[11px] text-fg-subtle shrink-0" data-testid="library-hint">
-        列表时间 = 岗位更新时间（不是投递时间）；待复核只能在列表里看状态，岗位库接口暂不支持按它筛。
+        列表按岗位更新时间显示。待复核状态可在列表中查看。
       </p>
 
       <p v-if="error" data-testid="library-error" class="text-[11px] text-red-500 shrink-0">
@@ -409,7 +414,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", syncWide));
                   @click="selectRow(it)"
                 >
                   <td class="py-1.5 pr-2 text-fg">{{ it.title }}</td>
-                  <td class="py-1.5 pr-2 text-fg-muted">{{ it.company || "本地快照没有这一项" }}</td>
+                  <td class="py-1.5 pr-2 text-fg-muted">{{ it.company || "暂无公司信息" }}</td>
                   <td class="py-1.5 pr-2 text-fg-muted">{{ platformName(it.platform) }}</td>
                   <td class="py-1.5 pr-2 text-fg-muted" data-field="updated-at">{{ formatUpdated(it.updated_at) }}</td>
                   <td class="py-1.5 pr-2">

@@ -1,11 +1,4 @@
 <script setup lang="ts">
-/**
- * 左侧悬浮导航栏（ADR-0018）。
- *
- * 窄图标条常驻，鼠标悬停滑出文字标签。7 个入口：首页/操作/岗位/工作台/复核/统计
- * + 设置（沉底）。首页（YS-20）排第一：先看有什么、要确认什么、做到哪，再去操作。
- * 用 useNav 的 activePage 管当前页；点图标切页。
- */
 import { useNav, type PageKey } from "@/composables/useNav";
 
 const { activePage, setPage } = useNav();
@@ -13,48 +6,54 @@ const { activePage, setPage } = useNav();
 interface NavItem {
   key: PageKey;
   label: string;
+  short: string;
   icon: string; // SVG path 串（stroke 风格，24×24 viewBox）
 }
 
-// 图标：首页=房子 / 操作=播放三角 / 岗位=表格 / 复核=勾选 / 统计=柱状 / 设置=齿轮
 const items: NavItem[] = [
   {
     key: "home",
-    label: "首页",
-    icon: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5"/>',
-  },
-  {
-    key: "operation",
-    label: "操作",
-    icon: '<polygon points="5 3 19 12 5 21 5 3"/>',
+    label: "今日推荐",
+    short: "推荐",
+    icon: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10.5V20h13v-9.5M10 20v-6h4v6"/>',
   },
   {
     key: "jobs",
-    label: "岗位",
-    icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v16"/>',
+    label: "发现岗位",
+    short: "发现",
+    icon: '<circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/>',
   },
   {
     key: "workbench",
-    label: "工作台",
+    label: "投递工作台",
+    short: "工作台",
     icon: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   },
   {
+    key: "operation",
+    label: "任务操作",
+    short: "操作",
+    icon: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5 16 12l-6 3.5z"/>',
+  },
+  {
     key: "review",
-    label: "复核",
+    label: "复核队列",
+    short: "复核",
     icon: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
   },
   {
     key: "stats",
     label: "分析统计",
-    icon: '<path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/>',
+    short: "统计",
+    icon: '<path d="M3 3v18h18M8 16v-4m5 4V8m5 8V4"/>',
+  },
+  {
+    key: "settings",
+    label: "设置",
+    short: "设置",
+    icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   },
 ];
-
-const settingsItem: NavItem = {
-  key: "settings",
-  label: "设置",
-  icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
-};
 </script>
 
 <template>
@@ -64,7 +63,9 @@ const settingsItem: NavItem = {
       :key="it.key"
       type="button"
       class="nav-item"
-      :class="{ 'is-on': activePage === it.key }"
+      :class="{ 'is-on': activePage === it.key, 'nav-settings': it.key === 'settings' }"
+      :aria-current="activePage === it.key ? 'page' : undefined"
+      :aria-label="it.label"
       :title="it.label"
       @click="setPage(it.key)"
     >
@@ -76,7 +77,7 @@ const settingsItem: NavItem = {
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          stroke-width="2"
+          stroke-width="1.8"
           stroke-linecap="round"
           stroke-linejoin="round"
           aria-hidden="true"
@@ -84,69 +85,34 @@ const settingsItem: NavItem = {
         />
       </span>
       <span class="nav-label">{{ it.label }}</span>
-    </button>
-
-    <div class="flex-1"></div>
-
-    <button
-      type="button"
-      class="nav-item"
-      :class="{ 'is-on': activePage === settingsItem.key }"
-      :title="settingsItem.label"
-      @click="setPage(settingsItem.key)"
-    >
-      <span class="nav-icon">
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          width="18"
-          height="18"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-          v-html="settingsItem.icon"
-        />
-      </span>
-      <span class="nav-label">{{ settingsItem.label }}</span>
+      <span class="nav-short">{{ it.short }}</span>
     </button>
   </nav>
 </template>
 
 <style scoped>
 .nav-rail {
-  width: 60px;
-  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-  padding: 10px 0;
-  background: var(--bg-panel);
+  flex: 0 0 172px;
+  gap: 4px;
+  padding: 16px 10px;
+  overflow-y: auto;
+  background: var(--nav-bg);
   border-right: 1px solid var(--bg-border);
-  overflow: hidden;
-  transition: width 0.22s cubic-bezier(0.2, 0, 0, 1);
-  position: relative;
-  z-index: 5;
-}
-.nav-rail:hover {
-  width: 184px;
-  box-shadow: 2px 0 12px rgba(0, 0, 0, 0.06);
 }
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
+  flex: none;
   gap: 12px;
-  height: 42px;
-  padding: 0 18px;
-  cursor: pointer;
+  min-height: 42px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
   color: var(--fg-muted);
   white-space: nowrap;
-  position: relative;
-  flex-shrink: 0;
-  transition: color 0.15s, background 0.15s;
 }
 .nav-item:hover {
   color: var(--fg);
@@ -154,35 +120,45 @@ const settingsItem: NavItem = {
 }
 .nav-item.is-on {
   color: var(--accent);
+  background: var(--glass-bg-active);
+  font-weight: 600;
 }
 .nav-item.is-on::before {
   content: "";
   position: absolute;
   left: 0;
-  top: 9px;
-  bottom: 9px;
+  height: 20px;
   width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
+  border-radius: var(--radius-pill);
+  background: var(--mint);
 }
-.nav-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
+.nav-settings {
+  margin-top: auto;
 }
-.nav-label {
-  font-size: 13px;
-  opacity: 0;
-  transition: opacity 0.15s;
-  pointer-events: none;
+.nav-short {
+  display: none;
 }
-.nav-rail:hover .nav-label {
-  opacity: 1;
-}
-.nav-item.is-on .nav-label {
-  font-weight: 500;
+
+/* 小窗口保留原来的 60px 宽度；不用悬停也能辨认入口。 */
+@media (max-width: 1151px) {
+  .nav-rail {
+    flex-basis: 60px;
+    padding: 8px 4px;
+  }
+  .nav-item {
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    min-height: 50px;
+    padding: 0;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .nav-label {
+    display: none;
+  }
+  .nav-short {
+    display: block;
+  }
 }
 </style>

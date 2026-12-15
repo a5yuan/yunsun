@@ -54,6 +54,12 @@ const experience = ref("不限");
 const degree = ref("不限");
 const advancedOpen = ref(false);
 
+function searchMessage(message?: string | null) {
+  if (!message) return "";
+  if (/\/api\/|Failed to fetch|^\d{3} /i.test(message)) return "\u6682\u65F6\u65E0\u6CD5\u68C0\u7D22\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5";
+  return message.replace(/Input should be a valid list/i, "\u8BF7\u91CD\u65B0\u9009\u62E9");
+}
+
 const allPlatforms = computed(() => engine.platforms || []);
 // 顶栏切换工作平台时重置来源；只有用户主动加选才跨平台检索。
 const activeSource = computed(() =>
@@ -167,7 +173,7 @@ function invalidateFromConditions() {
   sources.value = [];
   busy.value = false;
   retrying.value = "";
-  notice.value = "条件已改：上一次「找新岗位」的回包作废，不会混进当前结果";
+  notice.value = "条件已修改，上次搜索结果已作废，请重新搜索";
 }
 
 watch([query, city, minMonthly, experience, degree], invalidateFromConditions);
@@ -249,11 +255,11 @@ async function start() {
   error.value = "";
   notice.value = "";
   if (!query.value.trim()) {
-    error.value = "先填关键词：平台侧必须有检索词才会返回岗位";
+    error.value = "请先填写岗位关键词";
     return;
   }
   if (!selected.value.length) {
-    error.value = "至少选一个来源，否则这一次检索什么也不会有";
+    error.value = "请至少选择一个来源";
     return;
   }
   seq += 1;
@@ -372,72 +378,36 @@ const itemsCount = (s: DiscoverySource) => s.result_count ?? s.results?.length ?
 
 <template>
   <section class="shrink-0 flex flex-col gap-2" data-testid="discovery-panel" @input="emit('editing')">
-    <p class="text-xs text-fg-muted">直接填写下方关键词即可检索，无需解析。来源默认跟随顶部平台，可加选多个来源。</p>
-    <!-- YS-25：一句话描述 → 可编辑预览 → 「搜索」/「保存目标」两个独立按钮 -->
-    <NlSearchBar
-      :key="activeSource"
-      :platforms="selected"
-      :platform="selected[0] || ''"
-      @search="applyAndSearch"
-    />
-
     <!-- 常用条件：关键词 / 城市 / 来源。剩下的折叠。 -->
     <div class="flex flex-wrap items-end gap-2">
-      <label class="flex flex-col gap-1">
-        <span class="text-[11px] text-fg-subtle">
+      <label class="min-w-[180px] flex-1 flex flex-col gap-1">
+        <span class="text-sm font-semibold text-fg">
           关键词
-          <span class="text-fg-subtle/70" data-testid="badge-query">· 平台筛选</span>
+          <span class="text-xs font-normal text-fg-subtle" data-testid="badge-query">· 平台筛选</span>
         </span>
         <input
           v-model="query"
           data-testid="discovery-query"
-          class="w-48 rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg outline-none focus:border-brand"
-          placeholder="例如 Python"
+          class="w-full h-10 rounded-lg border border-[#6BCBA6] bg-white dark:bg-bg-raised px-3 focus:ring-2 focus:ring-brand/25 text-sm text-fg outline-none focus:border-brand"
+          placeholder="输入岗位关键词，例如 Python"
         />
       </label>
       <label class="flex flex-col gap-1">
-        <span class="text-[11px] text-fg-subtle">
+        <span class="text-sm font-semibold text-fg">
           城市
-          <span class="text-fg-subtle/70" data-testid="badge-city">· 平台筛选</span>
+          <span class="text-xs font-normal text-fg-subtle" data-testid="badge-city">· 平台筛选</span>
         </span>
         <input
           v-model="city"
           data-testid="discovery-city"
-          class="w-32 rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg outline-none focus:border-brand"
+          class="w-36 h-10 rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg outline-none focus:border-brand"
           placeholder="不限"
         />
       </label>
-      <div class="flex flex-col gap-1">
-        <span class="text-[11px] text-fg-subtle">来源</span>
-        <div class="flex flex-wrap gap-1" data-testid="discovery-platforms">
-          <button
-            v-for="p in allPlatforms"
-            :key="p.name"
-            type="button"
-            :data-platform="p.name"
-            :aria-pressed="selected.includes(p.name)"
-            class="rounded-lg border px-2 py-1 text-[11px] transition-colors"
-            :class="selected.includes(p.name)
-              ? 'border-brand text-brand'
-              : 'border-bg-border text-fg-muted hover:text-fg'"
-            @click="togglePlatform(p.name)"
-          >
-            {{ p.display_name }}
-          </button>
-        </div>
-      </div>
-      <button
-        type="button"
-        data-testid="discovery-advanced-toggle"
-        class="rounded-lg border border-bg-border px-2 py-1 text-[11px] text-fg-muted hover:text-fg"
-        @click="advancedOpen = !advancedOpen"
-      >
-        {{ advancedOpen ? "收起薪资/经验/学历" : "薪资 / 经验 / 学历" }}
-      </button>
       <button
         type="button"
         data-testid="discovery-start"
-        class="rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+        class="rounded-lg h-10 bg-[#6BCBA6] px-5 text-sm font-semibold text-[#26332F] hover:brightness-95 disabled:opacity-50"
         :disabled="busy"
         @click="start"
       >
@@ -453,6 +423,46 @@ const itemsCount = (s: DiscoverySource) => s.result_count ?? s.results?.length ?
         取消本次
       </button>
     </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-sm font-semibold text-fg">来源（可多选）</span>
+        <div class="flex flex-wrap gap-1" data-testid="discovery-platforms">
+          <button
+            v-for="p in allPlatforms"
+            :key="p.name"
+            type="button"
+            :data-platform="p.name"
+            :aria-pressed="selected.includes(p.name)"
+            class="rounded-lg border px-3 py-1.5 text-xs transition-colors"
+            :class="selected.includes(p.name)
+              ? 'border-[#6BCBA6] bg-[#E5F7EF] text-[#26332F] font-semibold dark:bg-[#23463C] dark:text-[#E5F7EF]'
+              : 'border-bg-border text-fg-muted hover:text-fg'"
+            @click="togglePlatform(p.name)"
+          >
+            {{ p.display_name }}
+          </button>
+        </div>
+      </div>
+      <button
+        type="button"
+        data-testid="discovery-advanced-toggle"
+        :aria-expanded="advancedOpen"
+        class="ml-auto rounded-lg border border-bg-border px-2 py-1 text-xs text-fg-muted hover:text-fg"
+        @click="advancedOpen = !advancedOpen"
+      >
+        {{ advancedOpen ? "收起薪资/经验/学历" : "薪资 / 经验 / 学历 ▾" }}
+        <span v-if="!advancedOpen && (minMonthly || experience !== '不限' || degree !== '不限')">（已选）</span>
+      </button>
+    </div>
+
+    <!-- YS-25：一句话描述 → 可编辑预览 → 「搜索」/「保存目标」两个独立按钮 -->
+    <NlSearchBar
+      :key="activeSource"
+      :platforms="selected"
+      :platform="selected[0] || ''"
+      @search="applyAndSearch"
+    />
 
     <!-- 折叠区：本地过滤条件，逐项标注归属 -->
     <div v-if="advancedOpen" class="flex flex-wrap items-end gap-2" data-testid="discovery-advanced">
@@ -507,15 +517,15 @@ const itemsCount = (s: DiscoverySource) => s.result_count ?? s.results?.length ?
       class="flex flex-col gap-0.5 rounded-xl border border-bg-border bg-bg-raised px-3 py-2 text-[11px] text-fg-muted"
     >
       <li v-for="u in unsupportedPreview" :key="`u-${u.platform}-${u.key}`" :data-unsupported="`${u.platform}:${u.key}`">
-        {{ u.display }} 不支持「{{ u.label }}」—— 这项对它不生效（不会强行塞给平台）
+        {{ u.display }} 不支持「{{ u.label }}」
       </li>
       <li v-for="u in unknownPreview" :key="`k-${u.platform}-${u.label}`" :data-unknown="`${u.platform}:${u.label}`">
-        {{ u.display }} 的「{{ u.label }}」能力未声明 —— 待核实
+        {{ u.display }} 的「{{ u.label }}」筛选功能待核实
       </li>
     </ul>
 
     <p v-if="notice" data-testid="discovery-notice" class="text-[11px] text-amber-500">{{ notice }}</p>
-    <p v-if="error" data-testid="discovery-error" class="text-[11px] text-red-500">{{ error }}</p>
+    <p v-if="error" data-testid="discovery-error" class="text-[11px] text-red-500">{{ searchMessage(error) }}</p>
 
     <!-- 逐来源状态卡 -->
     <div v-if="sources.length" data-testid="discovery-sources" class="flex flex-wrap gap-2">
@@ -545,12 +555,12 @@ const itemsCount = (s: DiscoverySource) => s.result_count ?? s.results?.length ?
           >去操作页确认 · {{ displayName(s.platform) }} 关键词搜索</button>
         </div>
         <p v-else-if="s.status === 'failed' || s.status === 'login_required'" data-field="reason" class="mt-1 text-[11px] text-fg-muted">
-          {{ s.error || (s.status === "login_required" ? "这个来源还没登录，其他来源不受影响" : "这个来源失败了，其他来源不受影响") }}
+          {{ searchMessage(s.error) || (s.status === "login_required" ? "这个来源还没登录，其他来源不受影响" : "这个来源失败了，其他来源不受影响") }}
         </p>
         <p v-else-if="s.status === 'cancelled'" class="mt-1 text-[11px] text-fg-subtle">已取消，未入库的不再写入</p>
         <p v-else class="mt-1 text-[11px] text-fg-subtle">等待结果…</p>
         <ul v-if="s.unsupported && s.unsupported.length" data-field="unsupported" class="mt-1 flex flex-col gap-0.5 text-[10px] text-fg-subtle">
-          <li v-for="u in s.unsupported" :key="u">该来源不支持：{{ u }}</li>
+          <li v-for="u in s.unsupported" :key="u">该来源不支持：{{ HARD_CAPS.find(c => c.key === u)?.label || (u === "degrees" ? "学历" : u) }}</li>
         </ul>
         <button
           v-if="canRetry(s)"

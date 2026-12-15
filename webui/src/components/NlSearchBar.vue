@@ -40,6 +40,10 @@ const emit = defineEmits<{
   (e: "saved-goal", goal: Goal): void;
 }>();
 
+function friendlyMessage(message: string, fallback: string) {
+  return /\/api\/|Failed to fetch|\b[A-Z]+_[A-Z_]+\b|\b[45]\d{2} /i.test(message) ? fallback : message;
+}
+
 const text = ref("");
 const parsing = ref(false);
 const preview = ref<NlParseResult | null>(null);
@@ -208,14 +212,14 @@ async function cancel() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-2 rounded-xl border border-bg-border bg-bg-raised/40 px-3 py-2" data-testid="nl-bar">
+  <div class="flex flex-col gap-2 border-t border-bg-border pt-2" data-testid="nl-bar">
     <div class="flex flex-wrap items-center gap-2">
-      <label class="flex flex-1 min-w-[220px] flex-col gap-1">
-        <span class="text-[11px] text-fg-subtle">用一句话描述想找的岗位（可选）</span>
+      <label class="flex flex-1 min-w-[220px] items-center gap-2">
+        <span class="text-[11px] text-fg-subtle">一句话找岗位（可选）</span>
         <input
           v-model="text"
           data-testid="nl-input"
-          class="rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-sm text-fg outline-none focus:border-brand"
+          class="min-w-0 flex-1 rounded-lg border border-bg-border bg-bg-raised px-2 py-1 text-xs text-fg outline-none focus:border-brand"
           placeholder="例如 深圳 Python，月薪至少两万，不考虑外包"
         />
       </label>
@@ -226,12 +230,12 @@ async function cancel() {
         :disabled="parsing"
         @click="parse"
       >{{ parsing ? "解析中…" : "解析条件" }}</button>
-      <span class="text-[11px] text-fg-subtle">解析只出预览：不搜索、不保存目标</span>
+      <span class="text-[11px] text-fg-subtle">仅预览，不自动搜索或保存</span>
     </div>
 
-    <p v-if="errorText" data-testid="nl-error" class="text-[11px] text-amber-600">{{ errorText }}</p>
+    <p v-if="errorText" data-testid="nl-error" class="text-[11px] text-amber-600">{{ friendlyMessage(errorText, "暂时无法解析，请手填关键词") }}</p>
     <p v-if="fellBack" data-testid="nl-fallback" class="text-[11px] text-fg-muted">
-      请在下方手填关键词，直接点「开始找新岗位」（已存目标不受影响）
+      请在上方手填关键词，直接点「开始找新岗位」（已存目标不受影响）
     </p>
 
     <div v-if="preview && !fellBack" data-testid="nl-preview" class="flex flex-col gap-2">
@@ -298,7 +302,7 @@ async function cancel() {
         <button
           type="button"
           data-testid="nl-search"
-          class="rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+          class="rounded-lg bg-[#6BCBA6] px-3 py-1.5 text-xs font-semibold text-[#26332F] disabled:opacity-50"
           @click="search"
         >用这些条件搜索</button>
         <button
@@ -317,9 +321,9 @@ async function cancel() {
         <span class="text-[11px] text-fg-subtle">搜索与保存是两件事：只搜不存、只存不自动搜</span>
       </div>
 
-      <p v-if="saveError" data-testid="nl-save-error" class="text-[11px] text-rose-500">{{ saveError }}</p>
+      <p v-if="saveError" data-testid="nl-save-error" class="text-[11px] text-rose-500">{{ friendlyMessage(saveError, "目标未保存，请稍后重试") }}</p>
       <p v-if="savedGoal" data-testid="nl-saved-goal" class="text-[11px] text-emerald-500">
-        已保存目标「{{ savedGoal.title || savedGoal.query }}」（{{ savedGoal.status === "active" ? "启用中" : "已暂停" }}，v{{ savedGoal.version }}）；本次没有发起检索
+        已保存目标「{{ savedGoal.title || savedGoal.query }}」（{{ savedGoal.status === "active" ? "启用中" : "已暂停" }}）；本次没有发起检索
       </p>
     </div>
   </div>
