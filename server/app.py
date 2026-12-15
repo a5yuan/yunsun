@@ -54,6 +54,7 @@ from src.update import UpdateError, apply_update, check_latest, download
 from .routes_ai_gateway import router as _ai_gateway_router
 from .routes_discovery import router as _discovery_router
 from .routes_library import router as _library_router
+from .routes_plans import router as _plans_router
 from .routes_preferences import router as _preferences_router
 from .routes_runtime import router as _runtime_router
 from .routes_skills import router as _skills_router
@@ -79,6 +80,9 @@ app.include_router(_library_router)
 app.include_router(_workbench_router)
 
 app.include_router(_preferences_router)
+
+# YS-19：计划查看与人工暂停/恢复（生成和执行由调度器驱动）
+app.include_router(_plans_router)
 
 # YS-18：技能运行入口（首版 job.match 只读目标与岗位，结果交评估服务保存）
 app.include_router(_skills_router)
