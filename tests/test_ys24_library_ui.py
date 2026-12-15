@@ -135,7 +135,16 @@ def page_at(bundle_, items=None, total=None, next_cursor=None, viewport=(1180, 7
               // 桩：照真实接口契约回包（items / total / next_cursor）
               libraryApi.jobs = async (p) => {
                 window.__listCalls.push(JSON.parse(JSON.stringify(p || {})));
-                return { ok: true, items: window.__items, total: window.__total, next_cursor: window.__next };
+                // 真实接口会按 status 过滤；桩也必须过滤，否则截图里「已投递」
+                // 筛选下列表还混着草稿/待核实，证据自相矛盾。
+                const status = p && p.status;
+                const rows = !status ? window.__items : window.__items.filter((x) => {
+                  if (status === 'submitted') return !!x.submitted;
+                  if (status === 'drafted') return !!x.drafted;
+                  if (status === 'unknown') return x.claim_state === 'unknown';
+                  return true;
+                });
+                return { ok: true, items: rows, total: status ? rows.length : window.__total, next_cursor: status ? null : window.__next };
               };
               libraryApi.detail = async (id) => {
                 window.__detailCalls.push(id);
