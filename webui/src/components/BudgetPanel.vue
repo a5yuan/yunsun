@@ -1,15 +1,22 @@
 <!--
   AI 预算与用量（YS-16）。
 
-  数据源是契约里的三条接口（`gatewayApi.get` / `save` / `usage`），组件不自己记账：
-  - 供应商授权**默认不勾选**：只有后端明确返回 authorized=true 才显示为已授权，
-    未授权项逐行标「不会调用」；
-  - 三档额度（日 / 月 / 目标累计）以「元」输入，提交时换算成**微元整数**；
-    0 表示禁止付费；
+  数据源是后端真实接口（`server/routes_ai_gateway.py` + `src/model_gateway.py`）：
+  - `GET /api/ai/gateway` → `{ok, gateway:{providers, routes, authorized, limits, goalLimits, frozen}, credentialsSource}`
+  - `PUT /api/ai/gateway` 只收字典字段 `{providers?, authorized?, limits?, goalLimits?, routes?, frozen?}`
+  - `GET /api/ai/usage` → `{ok, usage:{utc, now, day, month, goals[]}}`
+
+  行为约束：
+  - 供应商授权**默认不勾选**：只有 `authorized[name] === true` 才显示为已授权，
+    缺键 / 假值逐行标「不会调用」；
+  - 三档额度（日 / 月 / 默认目标累计）以「元」输入，提交时换算成**微元整数**，
+    写到 `limits.dailyMicro / monthlyMicro / goalMicro`；0 表示禁止付费；
+  - 保存只发 `authorized` + `limits`（后端按字段合并），两份都是完整映射，
+    不会只发本次改动的键；
   - 保存中禁用；保存失败**保留输入**并给「重试」；
-  - 用量表分列 已结算 / 已预留 / 剩余，超限差额只按已结算算，
-    **不把预留算成已花**；
-  - `reset_at` 固定按 UTC 展示并注明时区（不是本地时区）。
+  - 用量表分列 已结算 / 已预留 / 剩余（字段为 `settledMicro / heldMicro / remainingMicro / limitMicro`），
+    超限差额只按已结算算，**不把预留算成已花**；
+  - 重置时间取 `day.resetAt` / `month.resetAt`，固定按 UTC 展示并注明时区（不是本地时区）。
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
@@ -40,6 +47,7 @@ const providers = ref<ProviderDraft[]>([]);
 const dayInput = ref("0");
 const monthInput = ref("0");
 const goalInput = ref("0");
+const credentialsSource = ref("");
 
 const usage = ref<AiUsageSnapshot | null>(null);
 const usageError = ref("");
@@ -81,16 +89,21 @@ function utcTextFromSeconds(sec: number): string {
 
 function applyGateway(gw: AiGatewaySnapshot | null | undefined) {
   if (!gw) return;
-  // 默认不选：只有明确的 true 才算授权，缺字段 / 假值一律按未授权
-  providers.value = (gw.providers || []).map((p) => ({
-    id: p.id,
-    label: p.label || p.id,
-    authorized: p.authorized === true,
-  }));
-  const b = gw.budgets || { day: 0, month: 0, goal: 0 };
-  dayInput.value = microToYuanInput(b.day);
-  monthInput.value = microToYuanInput(b.month);
-  goalInput.value = microToYuanInput(b.goal);
+  const list = gw.providers && typeof gw.providers === "object" ? gw.providers : {};
+  const auth = gw.authorized && typeof gw.authorized === "object" ? gw.authorized : {};
+  // 默认不选：只有明确的 true 才算授权，缺键 / 假值一律按未授权
+  providers.value = Object.keys(list).map((name) => {
+    const model = list[name]?.model ? String(list[name].model) : "";
+    return {
+      id: name,
+      label: model ? `${name} · ${model}` : name,
+      authorized: auth[name] === true,
+    };
+  });
+  const limits = gw.limits || { dailyMicro: 0, monthlyMicro: 0, goalMicro: 0 };
+  dayInput.value = microToYuanInput(limits.dailyMicro || 0);
+  monthInput.value = microToYuanInput(limits.monthlyMicro || 0);
+  goalInput.value = microToYuanInput(limits.goalMicro || 0);
 }
 
 async function loadGateway() {
@@ -98,7 +111,8 @@ async function loadGateway() {
   loadError.value = "";
   try {
     const reply = await gatewayApi.get();
-    if (!reply || reply.ok === false) throw new Error("后端未返回网关配置");
+    if (!reply || reply.ok === false) throw new Error(reply?.error || "后端未返回网关配置");
+    credentialsSource.value = reply.credentialsSource || "";
     applyGateway(reply.gateway);
     saveError.value = "";
     saveNote.value = "";
@@ -113,7 +127,7 @@ async function loadUsage() {
   usageError.value = "";
   try {
     const reply = await gatewayApi.usage();
-    if (!reply || reply.ok === false) throw new Error("后端未返回用量");
+    if (!reply || reply.ok === false) throw new Error(reply?.error || "后端未返回用量");
     usage.value = reply.usage || null;
   } catch (e) {
     usage.value = null;
@@ -129,24 +143,24 @@ async function save() {
   if (saving.value) return;
   saveError.value = "";
   saveNote.value = "";
-  const day = yuanInputToMicro(dayInput.value);
-  const month = yuanInputToMicro(monthInput.value);
-  const goal = yuanInputToMicro(goalInput.value);
-  if (day === null || month === null || goal === null) {
+  const dailyMicro = yuanInputToMicro(dayInput.value);
+  const monthlyMicro = yuanInputToMicro(monthInput.value);
+  const goalMicro = yuanInputToMicro(goalInput.value);
+  if (dailyMicro === null || monthlyMicro === null || goalMicro === null) {
     // 保存前校验三档额度；不合法不发请求、不丢输入
     saveError.value = "额度需为不小于 0 的数字（单位：元，最多 6 位小数）；0 表示禁止付费";
     return;
   }
   saving.value = true;
   try {
+    // 只发后端接受的字段：authorized / limits 两份完整映射（不是数组、不是 budgets）
+    const authorized: Record<string, boolean> = {};
+    for (const p of providers.value) authorized[p.id] = p.authorized === true;
     const reply = await gatewayApi.save({
-      providers: providers.value.map((p) => ({
-        id: p.id,
-        authorized: p.authorized === true,
-      })),
-      budgets: { day, month, goal },
+      authorized,
+      limits: { dailyMicro, monthlyMicro, goalMicro },
     });
-    if (!reply || reply.ok === false) throw new Error("后端拒绝保存");
+    if (!reply || reply.ok === false) throw new Error(reply?.error || "后端拒绝保存");
     if (reply.gateway) applyGateway(reply.gateway);
     saveNote.value = "已保存";
     emit("saved");
@@ -158,50 +172,69 @@ async function save() {
   }
 }
 
-const usageRows = computed(() => {
+interface UsageRow {
+  key: string;
+  label: string;
+  limit: number;
+  settled: number;
+  held: number;
+  remaining: number;
+  shortfall: number;
+  settledText: string;
+  heldText: string;
+  limitText: string;
+  remainingText: string;
+  shortfallText: string;
+}
+
+function buildRow(key: string, label: string, b: AiUsageBucket | undefined): UsageRow {
+  const limit = Number(b?.limitMicro) || 0;
+  const settled = Number(b?.settledMicro) || 0;
+  const held = Number(b?.heldMicro) || 0;
+  // 剩余以接口给的 remainingMicro 为准；缺字段才回退为 上限 - 已结算 - 已预留
+  const remaining =
+    typeof b?.remainingMicro === "number"
+      ? Math.max(0, b.remainingMicro)
+      : Math.max(0, limit - settled - held);
+  // 超限差额只按已结算算：不把预留算成已花
+  const shortfall = settled > limit ? settled - limit : 0;
+  return {
+    key,
+    label,
+    limit,
+    settled,
+    held,
+    remaining,
+    shortfall,
+    settledText: formatYuan(settled),
+    heldText: formatYuan(held),
+    limitText: formatYuan(limit),
+    remainingText: limit === 0 ? "禁止付费" : formatYuan(remaining),
+    shortfallText: formatYuan(shortfall),
+  };
+}
+
+const usageRows = computed<UsageRow[]>(() => {
   const u = usage.value;
   if (!u) return [];
-  const defs: { key: "day" | "month" | "goal"; label: string }[] = [
-    { key: "day", label: "日额度" },
-    { key: "month", label: "月额度" },
-    { key: "goal", label: "目标累计" },
+  const rows: UsageRow[] = [
+    buildRow("day", "日额度", u.day),
+    buildRow("month", "月额度", u.month),
   ];
-  return defs.map((d) => {
-    const b: AiUsageBucket = u[d.key] || { settled: 0, held: 0, limit: 0 };
-    const limit = Number(b.limit) || 0;
-    const settled = Number(b.settled) || 0;
-    const held = Number(b.held) || 0;
-    // 剩余可再用 = 上限 - 已结算 - 已预留（预留是占用，不是已花）
-    const remaining = Math.max(0, limit - settled - held);
-    // 超限差额只按已结算算：不把预留算成已花
-    const shortfall = settled > limit ? settled - limit : 0;
-    return {
-      key: d.key,
-      label: d.label,
-      limit,
-      settled,
-      held,
-      remaining,
-      shortfall,
-      settledText: formatYuan(settled),
-      heldText: formatYuan(held),
-      limitText: formatYuan(limit),
-      remainingText: limit === 0 ? "禁止付费" : formatYuan(remaining),
-      shortfallText: formatYuan(shortfall),
-    };
-  });
+  for (const g of u.goals || []) {
+    rows.push(buildRow(`goal:${g.goalId}`, `目标累计 · ${g.goalId}`, g));
+  }
+  return rows;
 });
 
 const resetAtText = computed(() => {
-  const r = usage.value?.reset_at;
-  if (typeof r === "number") return utcTextFromSeconds(r);
-  if (r && typeof r === "object") {
-    const parts: string[] = [];
-    if (typeof r.day === "number") parts.push(`日额度 ${utcTextFromSeconds(r.day)}`);
-    if (typeof r.month === "number") parts.push(`月额度 ${utcTextFromSeconds(r.month)}`);
-    return parts.join(" · ");
-  }
-  return "";
+  const u = usage.value;
+  const parts: string[] = [];
+  const dayReset = u?.day?.resetAt;
+  const monthReset = u?.month?.resetAt;
+  if (typeof dayReset === "number") parts.push(`日额度 ${utcTextFromSeconds(dayReset)}`);
+  if (typeof monthReset === "number") parts.push(`月额度 ${utcTextFromSeconds(monthReset)}`);
+  return parts.join(" · ");
 });
 
 onMounted(() => {
@@ -210,6 +243,7 @@ onMounted(() => {
 
 defineExpose({ reload, save });
 </script>
+
 
 <template>
   <div class="space-y-4 pt-4 border-t border-bg-border" data-testid="budget-panel">
@@ -282,7 +316,7 @@ defineExpose({ reload, save });
           />
         </label>
         <label class="flex flex-col gap-1 text-[11px] text-fg-subtle">
-          目标累计
+          默认目标累计
           <input
             v-model="goalInput"
             type="text"
@@ -295,7 +329,7 @@ defineExpose({ reload, save });
       </div>
       <p class="text-[11px] text-fg-subtle leading-relaxed">
         填 0 表示禁止付费。保存前会校验三档额度；日 / 月额度按 UTC 自然周期重置，
-        目标累计额度不自动重置，可手动调整后继续原任务。
+        目标累计额度不自动重置（单个目标可用 goalLimits 单独覆盖，未设置时走这里的默认值）。
       </p>
     </div>
 
@@ -327,6 +361,13 @@ defineExpose({ reload, save });
             </tr>
           </tbody>
         </table>
+        <p
+          v-if="!usageRows.some((r) => r.key.startsWith('goal:'))"
+          class="text-[11px] text-fg-subtle"
+          data-testid="budget-no-goals"
+        >
+          暂无目标累计用量。
+        </p>
         <p
           v-for="row in usageRows.filter((r) => r.shortfall > 0)"
           :key="'over-' + row.key"
