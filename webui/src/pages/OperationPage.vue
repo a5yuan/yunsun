@@ -11,6 +11,7 @@ import ConfigPanel from "@/components/ConfigPanel.vue";
 import CollapsedConfigPanel from "@/components/CollapsedConfigPanel.vue";
 import ControlBar from "@/components/ControlBar.vue";
 import GoalCard from "@/components/GoalCard.vue";
+import PreferencesPanel from "@/components/PreferencesPanel.vue";
 import LogConsole from "@/components/LogConsole.vue";
 
 const configCollapsed = ref(false);
@@ -74,6 +75,8 @@ onMounted(() => {
   <div class="flex h-full w-full flex-col min-h-0">
     <!-- 目标卡片（YS-10）：不新增导航页，放在操作页顶部 -->
     <GoalCard class="mx-4 mt-4" />
+    <!-- 目标偏好（YS-17）：挂在目标卡片所在的操作页，不新增导航页 -->
+    <PreferencesPanel class="mx-4 mt-3" />
 
     <div id="op-split-container" class="flex flex-1 w-full p-4 gap-4 min-h-0">
       <!-- 左侧配置面板 -->
