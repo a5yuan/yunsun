@@ -557,6 +557,31 @@ class TestYS18MatchEvidence(unittest.TestCase):
             self.assertIn('福利未比较', unknown)
             self.assertIn('不能用分数覆盖', page.inner_text('[data-testid=match-mismatch-warning]'))
 
+    def test_insufficient_reasons_go_to_unknown_not_match(self):
+        reply = {
+            'ok': True, 'score': 60, 'skill': 'job.match', 'skillVersion': 1,
+            'goalId': 'g1', 'goalVersion': 2, 'jobId': 'j1',
+            'reasons': [
+                {'text': '城市一致', 'kind': 'match', 'matched': True,
+                 'evidence': {'field': 'job.city', 'value': '杭州'}},
+                {'text': '学历要求缺失', 'kind': 'insufficient', 'matched': None,
+                 'evidence': {'field': 'job.degree', 'value': None}},
+            ],
+            'unknown': ['job.degree'],
+        }
+        with page_with_drawer(
+            self.bundle, queues={'skill': [{'reply': reply}]},
+        ) as page:
+            page.get_by_test_id('match-open').click()
+            page.wait_for_timeout(140)
+            page.get_by_test_id('match-run').click()
+            page.wait_for_timeout(140)
+            matched = page.inner_text('[data-testid=match-col-match]')
+            unknown = page.inner_text('[data-testid=match-col-unknown]')
+            self.assertIn('城市一致', matched)
+            self.assertNotIn('学历要求缺失', matched)
+            self.assertIn('学历要求缺失', unknown)
+
     # ── INVALID_OUTPUT：显示 stage/path/traceId + 手动复核入口 ────────
     def test_invalid_output_error_card_shows_stage_path_and_manual_review(self):
         error = {

@@ -462,6 +462,13 @@ function reasonIsMismatch(reason: unknown): boolean {
   );
 }
 
+function reasonIsInsufficient(reason: unknown): boolean {
+  if (!reason || typeof reason !== "object") return false;
+  const obj = reason as SkillReason & Record<string, unknown>;
+  const kind = String(obj.kind || obj.type || obj.status || "").toLowerCase();
+  return obj.matched === null || ["insufficient", "unknown", "missing"].includes(kind);
+}
+
 const matchReasons = computed<unknown[]>(() =>
   Array.isArray(matchResult.value?.reasons) ? (matchResult.value!.reasons as unknown[]) : [],
 );
@@ -476,17 +483,18 @@ function explicitMismatches(result: SkillRunResult | null): unknown[] | null {
 }
 
 const matchedReasons = computed<unknown[]>(() => {
+  const keepMatch = (r: unknown) => !reasonIsMismatch(r) && !reasonIsInsufficient(r);
   const explicit = explicitMismatches(matchResult.value);
   if (explicit && explicit.length) {
-    return matchReasons.value.filter((r) => !reasonIsMismatch(r));
+    return matchReasons.value.filter(keepMatch);
   }
   const negative = matchReasons.value.filter(reasonIsMismatch);
   if (negative.length) {
-    return matchReasons.value.filter((r) => !reasonIsMismatch(r));
+    return matchReasons.value.filter(keepMatch);
   }
   // 硬条件不符时后端可能用 eligible=false 表示：理由不能当符合项，也不用高分覆盖。
   if (matchResult.value?.eligible === false) return [];
-  return matchReasons.value;
+  return matchReasons.value.filter(keepMatch);
 });
 
 const mismatchedReasons = computed<unknown[]>(() => {
@@ -499,10 +507,21 @@ const mismatchedReasons = computed<unknown[]>(() => {
 });
 
 const unknownReasons = computed<string[]>(() => {
+  const out: string[] = [];
   const raw = matchResult.value?.unknown;
-  if (!raw) return [];
-  const list = Array.isArray(raw) ? raw : [raw];
-  return list.map((item) => reasonText(item)).filter(Boolean);
+  if (raw) {
+    const list = Array.isArray(raw) ? raw : [raw];
+    for (const item of list) {
+      const text = reasonText(item);
+      if (text && !out.includes(text)) out.push(text);
+    }
+  }
+  // 结构化理由里的「资料不足」也要进这一栏，不能落进符合项。
+  for (const reason of matchReasons.value.filter(reasonIsInsufficient)) {
+    const text = reasonText(reason);
+    if (text && !out.includes(text)) out.push(text);
+  }
+  return out;
 });
 
 const matchErrorCode = computed(() => String(matchError.value?.code || ""));
