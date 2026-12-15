@@ -109,6 +109,16 @@ class TestStrategyPanelWiring(unittest.TestCase):
         self.assertIn("strategy-refresh", self.panel)
         self.assertIn("选择已保留", self.panel)
 
+    def test_refresh_after_conflict_preserves_selection(self):
+        """冲突后点刷新：load() 会写回服务端 strategy，必须把用户的选择还原回来。"""
+        m = re.search(
+            r"async function refreshVersion\(\) \{(.*?)\n\}", self.panel, re.S
+        )
+        self.assertIsNotNone(m, "找不到 refreshVersion")
+        body = m.group(1)
+        self.assertIn("const keep = strategy.value", body)
+        self.assertIn("strategy.value = keep", body)
+
     def test_conflict_detected_by_code_not_message(self):
         self.assertIn("isVersionConflict", self.panel)
         self.assertIn('code === "VERSION_CONFLICT"', self.util)

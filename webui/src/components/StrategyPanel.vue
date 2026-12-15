@@ -159,7 +159,11 @@ async function save() {
 
 /** 刷新：重读策略与版本（用户的选择仍在，可再点保存） */
 async function refreshVersion() {
+  const keep = strategy.value;
   await load();
+  // 冲突后刷新只更新版本与已保存值；用户刚选的那一档必须保留，
+  // 否则「选择已保留，刷新后可再保存」就成了空话。
+  if (isStrategyName(keep)) strategy.value = keep;
   conflict.value = false;
   saveError.value = "";
 }

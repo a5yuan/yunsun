@@ -350,7 +350,10 @@ async function confirm() {
     if (res && res.ok && typeof res.savedVersion === "number") {
       savedVersion.value = res.savedVersion;
       phase.value = "saved";
-      emit("saved", mergedGoal(goal, { ...(p.patch || {}), ...patch }, res.savedVersion));
+      const savedGoal = mergedGoal(goal, { ...(p.patch || {}), ...patch }, res.savedVersion);
+      emit("saved", savedGoal);
+      // 页面是 v-show 常驻：首页/目标卡只在挂载时读过一次，确认后必须广播让它们重读。
+      window.dispatchEvent(new CustomEvent("boss:goal-saved", { detail: savedGoal }));
       return;
     }
     locked.value = false;

@@ -270,6 +270,11 @@ class TestYS21ChatUI(unittest.TestCase):
     def test_confirm_locks_and_fires_once_then_syncs_without_refetch(self):
         with page_at(self.bundle) as page:
             send(page)
+            # 其他页面（首页/目标卡）v-show 常驻，只认这个广播来重读
+            page.evaluate(
+                "window.__goalSaved = [];"
+                "window.addEventListener('boss:goal-saved', e => window.__goalSaved.push(e.detail))"
+            )
             confirm = page.locator('[data-testid=chat-confirm]')
             confirm.click()
             # 提交中：按钮锁死（第二下点不动）
@@ -292,6 +297,9 @@ class TestYS21ChatUI(unittest.TestCase):
             self.assertEqual(len(saved), 1)
             self.assertEqual(saved[0]['saved']['version'], 4)
             self.assertEqual(saved[0]['saved']['city'], '杭州')
+            broadcast = page.evaluate('window.__goalSaved')
+            self.assertEqual(len(broadcast), 1, '确认后必须广播 boss:goal-saved')
+            self.assertEqual(broadcast[0]['version'], 4)
             # 成功后不补 GET：没有调过 getGoals，也没有任何 /api 网络
             self.assertEqual(page.evaluate('window.__api'), [])
             self.assertEqual(page.evaluate('window.__fetch'), [])
@@ -381,6 +389,19 @@ class TestYS21Screenshot(unittest.TestCase):
                 page.locator('[data-testid=chat-hard-warning]').wait_for()
                 SHOTS.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(SHOTS / 'ys-21-chat.png'), full_page=True)
+
+
+class GoalSavedRefreshWiringTest(unittest.TestCase):
+    """v-show 常驻页只挂载时读一次：确认后必须广播，首页/目标卡必须订阅。"""
+
+    def test_home_goalcard_listen_and_drawer_broadcasts(self):
+        root = Path(__file__).resolve().parents[1] / 'webui' / 'src'
+        drawer = (root / 'components' / 'ChatDrawer.vue').read_text(encoding='utf-8')
+        card = (root / 'components' / 'GoalCard.vue').read_text(encoding='utf-8')
+        home = (root / 'pages' / 'HomePage.vue').read_text(encoding='utf-8')
+        self.assertIn('dispatchEvent(new CustomEvent("boss:goal-saved"', drawer)
+        self.assertIn('addEventListener("boss:goal-saved"', card)
+        self.assertIn('addEventListener("boss:goal-saved"', home)
 
 
 if __name__ == '__main__':

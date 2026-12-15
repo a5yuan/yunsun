@@ -14,7 +14,7 @@
      `section` 标出「该区读取失败，可重试」，另外两区照常显示。
 -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { api, type Goal } from "@/api";
 import { useNav } from "@/composables/useNav";
 import { GlassButton, GlassCard } from "@/ui";
@@ -143,12 +143,28 @@ function openOperation() {
   setPage("operation");
 }
 
-onMounted(async () => {
+async function refreshHome() {
   await loadGoals();
   const current =
-    goals.value.find((g) => g.status === "active") || goals.value[0] || null;
+    goals.value.find((g) => g.id === activeGoalId.value) ||
+    goals.value.find((g) => g.status === "active") ||
+    goals.value[0] ||
+    null;
   activeGoalId.value = current ? current.id : "";
   await loadSnapshot(activeGoalId.value);
+}
+
+function onGoalSavedElsewhere() {
+  // 首页用 v-show 保活；对话里确认目标后必须重读快照，否则仍是旧版本/旧条件。
+  void refreshHome();
+}
+
+onMounted(async () => {
+  window.addEventListener("boss:goal-saved", onGoalSavedElsewhere);
+  await refreshHome();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("boss:goal-saved", onGoalSavedElsewhere);
 });
 </script>
 

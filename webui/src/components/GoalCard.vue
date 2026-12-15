@@ -13,7 +13,7 @@
   成功只用返回的 goal 同步一次，不再补一次 GET/PATCH。
 -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { api, defaultResumePath, type Goal } from "@/api";
 import { useEngine } from "@/stores/engine";
 import { GlassButton, GlassDialog, GlassInput } from "@/ui";
@@ -329,7 +329,16 @@ async function saveCurrentAsGoal() {
   }
 }
 
-onMounted(load);
+function onGoalSavedElsewhere() {
+  void load();
+}
+onMounted(() => {
+  void load();
+  window.addEventListener("boss:goal-saved", onGoalSavedElsewhere);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("boss:goal-saved", onGoalSavedElsewhere);
+});
 </script>
 
 <template>
