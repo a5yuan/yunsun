@@ -210,8 +210,20 @@ def _contains(want: Any, actual: Any) -> bool:
     return want == actual
 
 
-def _score_reason(text: str, field: str, value: Any) -> dict[str, Any]:
-    return {"text": text, "evidence": {"field": field, "value": value}}
+def _score_reason(
+    text: str,
+    field: str,
+    value: Any,
+    *,
+    matched: bool | None,
+    kind: str,
+) -> dict[str, Any]:
+    return {
+        "text": text,
+        "evidence": {"field": field, "value": value},
+        "matched": matched,
+        "kind": kind,
+    }
 
 
 def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
@@ -229,6 +241,15 @@ def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     if city:
         if not location:
             unknown.append("job.location")
+            reasons.append(
+                _score_reason(
+                    f"岗位缺少地点，无法核对目标城市 {city}",
+                    "goal.city",
+                    goal.get("city"),
+                    matched=None,
+                    kind="insufficient",
+                )
+            )
         elif _contains(city, location):
             score += 20
             reasons.append(
@@ -236,6 +257,8 @@ def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
                     f"目标城市 {city} 与岗位地点一致",
                     "job.location",
                     job.get("location"),
+                    matched=True,
+                    kind="match",
                 )
             )
         else:
@@ -245,6 +268,8 @@ def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
                     f"目标城市 {city} 与岗位地点 {location} 不一致",
                     "job.location",
                     job.get("location"),
+                    matched=False,
+                    kind="mismatch",
                 )
             )
 
@@ -258,6 +283,15 @@ def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
             actual = job.get(job_key)
             if not _present(actual):
                 unknown.append(f"job.{job_key}")
+                reasons.append(
+                    _score_reason(
+                        f"岗位缺少 {job_key}，无法核对硬条件 {key}",
+                        "goal.hard_conditions",
+                        hard,
+                        matched=None,
+                        kind="insufficient",
+                    )
+                )
                 continue
             if _contains(want, actual):
                 score += 10
@@ -266,6 +300,8 @@ def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
                         f"硬条件 {key} 符合",
                         f"job.{job_key}",
                         actual,
+                        matched=True,
+                        kind="match",
                     )
                 )
             else:
@@ -275,6 +311,8 @@ def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
                         f"硬条件 {key} 与岗位不一致",
                         f"job.{job_key}",
                         actual,
+                        matched=False,
+                        kind="mismatch",
                     )
                 )
 
@@ -292,6 +330,8 @@ def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
                         f"岗位标题包含目标关键词 {token}",
                         "job.title",
                         title,
+                        matched=True,
+                        kind="match",
                     )
                 )
                 break
@@ -302,6 +342,8 @@ def match_goal_job(goal: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
                         f"岗位技能包含目标关键词 {token}",
                         "job.skills",
                         skills,
+                        matched=True,
+                        kind="match",
                     )
                 )
                 break
@@ -367,6 +409,16 @@ def _validate_output(
             fail("依据不在已读取的岗位或目标里", f"{base}/evidence/field")
         if actual != evidence["value"]:
             fail("依据值与已读取字段不一致", f"{base}/evidence/value")
+        if "kind" in item and item["kind"] not in (
+            "match",
+            "mismatch",
+            "insufficient",
+        ):
+            fail("理由 kind 只允许 match/mismatch/insufficient", f"{base}/kind")
+        if "matched" in item and item["matched"] is not None and not isinstance(
+            item["matched"], bool
+        ):
+            fail("理由 matched 必须是布尔值或 null", f"{base}/matched")
 
     unknown = output.get("unknown")
     if unknown is not None:
@@ -636,7 +688,7 @@ class SkillRunner:
                 status_code=409,
             )
 
-        reasons = _reason_texts(output["reasons"])
+        reasons = output["reasons"]
         try:
             evaluation = self._evaluations.save(
                 request["job_id"],

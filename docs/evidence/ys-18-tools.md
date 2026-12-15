@@ -9,11 +9,11 @@
 
 ```bash
 python -m pytest tests/test_ys18_tools.py -q
-# 24 passed in 3.51s
+# 26 passed (P2 返工后)
 
 python -m pytest tests/test_ys18_tools.py tests/test_ys15_evaluations.py \
   tests/test_ys12_approvals.py tests/test_session.py -q
-# 62 passed in 6.80s
+# 64 passed (P2 返工后)
 ```
 
 覆盖（`tests/test_ys18_tools.py`）：
@@ -51,11 +51,14 @@ python -m pytest tests/test_ys18_tools.py tests/test_ys15_evaluations.py \
   "score": 90,
   "reasons": [
     {"text": "目标城市 杭州 与岗位地点一致",
-     "evidence": {"field": "job.location", "value": "杭州·西湖区"}},
+     "evidence": {"field": "job.location", "value": "杭州·西湖区"},
+     "matched": true, "kind": "match"},
     {"text": "硬条件 degree 符合",
-     "evidence": {"field": "job.degree", "value": "本科"}},
+     "evidence": {"field": "job.degree", "value": "本科"},
+     "matched": true, "kind": "match"},
     {"text": "岗位标题包含目标关键词 Python",
-     "evidence": {"field": "job.title", "value": "Python 后端工程师"}}
+     "evidence": {"field": "job.title", "value": "Python 后端工程师"},
+     "matched": true, "kind": "match"}
   ],
   "unknown": [],
   "evaluation": {
@@ -65,9 +68,15 @@ python -m pytest tests/test_ys18_tools.py tests/test_ys15_evaluations.py \
     "goal_version": 1,
     "score": 90,
     "reasons": [
-      "目标城市 杭州 与岗位地点一致（job.location=杭州·西湖区）",
-      "硬条件 degree 符合（job.degree=本科）",
-      "岗位标题包含目标关键词 Python（job.title=Python 后端工程师）"
+      {"text": "目标城市 杭州 与岗位地点一致",
+       "evidence": {"field": "job.location", "value": "杭州·西湖区"},
+       "matched": true, "kind": "match"},
+      {"text": "硬条件 degree 符合",
+       "evidence": {"field": "job.degree", "value": "本科"},
+       "matched": true, "kind": "match"},
+      {"text": "岗位标题包含目标关键词 Python",
+       "evidence": {"field": "job.title", "value": "Python 后端工程师"},
+       "matched": true, "kind": "match"}
     ],
     "evaluated_at": 1797297749
   },
@@ -75,6 +84,24 @@ python -m pytest tests/test_ys18_tools.py tests/test_ys15_evaluations.py \
   "durationMs": 105
 }
 ```
+
+不符合 / 资料不足样例（岗位地点 `北京·朝阳区`、学位 `硕士` 或缺失）：
+
+```json
+{"reasons": [
+  {"text": "目标城市 杭州 与岗位地点 北京·朝阳区 不一致",
+   "evidence": {"field": "job.location", "value": "北京·朝阳区"},
+   "matched": false, "kind": "mismatch"},
+  {"text": "岗位缺少 degree，无法核对硬条件 degree",
+   "evidence": {"field": "goal.hard_conditions", "value": {"degree": "本科"}},
+   "matched": null, "kind": "insufficient"}
+]}
+```
+
+P2 返工（2026-12-15）：`match_goal_job` 每条理由带 `matched`（符合 true /
+不符合 false / 资料不足 null）与 `kind`（`match`/`mismatch`/`insufficient`）；
+`SkillRunner` 原样交给 `EvaluationService.save`，评估 JSON 保留这些字段；
+`_validate_output` 校验 `kind` 取值与 `matched` 类型（未提供时兼容旧 matcher）。
 
 ## 3. 审计样例（`audit_events`，`action='skill.run'`）
 
