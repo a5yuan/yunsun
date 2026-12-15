@@ -14,6 +14,23 @@ D:/桌面/AI项目/boss-helper/.venv/Scripts/python.exe \
 
 结果：`12 tests passed`。
 
+相关网关回归：
+
+```bash
+D:/桌面/AI项目/boss-helper/.venv/Scripts/python.exe \
+  scripts/run_tests.py tests.test_ys22_resume_expert tests.test_ys16_gateway tests.test_ys16_acceptance -v
+```
+
+结果：`39 tests passed`。
+
+全量回归：
+
+```bash
+D:/桌面/AI项目/boss-helper/.venv/Scripts/python.exe scripts/run_tests.py
+```
+
+结果：`1380 tests OK`（138 skipped、1 expected failure），另 158 个 JS 用例通过。
+
 | 验收点 | 测试行为 | 结果 |
 |---|---|---|
 | 默认关闭 | 缺省/关闭配置时 `status.enabled=false`，分析返回 `PILOT_DISABLED` | 通过 |
