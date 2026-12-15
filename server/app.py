@@ -52,6 +52,7 @@ from src.task_service import TaskError, TaskService
 from src.update import UpdateError, apply_update, check_latest, download
 
 from .routes_ai_gateway import router as _ai_gateway_router
+from .routes_chat import router as _chat_router
 from .routes_discovery import router as _discovery_router
 from .routes_experts import router as _experts_router
 from .routes_library import router as _library_router
@@ -98,6 +99,9 @@ app.include_router(_strategy_router)
 
 # YS-18：技能运行入口（首版 job.match 只读目标与岗位，结果交评估服务保存）
 app.include_router(_skills_router)
+
+# YS-21：上下文对话预览与目标变更确认（对话不直接写库）
+app.include_router(_chat_router)
 
 # 进程内平台占用登记表：采集 / 独立填充 / 单次页面操作 / 邮件批量发送共用。
 # 同一平台只放行一个，跨平台各占各的。用法见 src/occupancy.py。
