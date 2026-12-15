@@ -59,6 +59,7 @@ from .routes_preferences import router as _preferences_router
 from .routes_runtime import router as _runtime_router
 from .routes_skills import router as _skills_router
 from .routes_workbench import router as _workbench_router
+from .routes_workspace import router as _workspace_router
 from .session import session
 from .tracer import tracer
 
@@ -75,6 +76,9 @@ app.include_router(_discovery_router)
 
 # YS-24 R2：历史岗位检索（列表 / 最小详情）
 app.include_router(_library_router)
+
+# YS-20：首页快照（只读；不调模型 / 不恢复任务 / 不访问平台）
+app.include_router(_workspace_router)
 
 # YS-27 A：批量复核与投递工作台（只记录内部结果，不发送）
 app.include_router(_workbench_router)
