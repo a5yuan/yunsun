@@ -38,13 +38,13 @@ const SELECT_ALL_CAP = 500;
 const STATUS_OPTIONS = [
   { value: "", label: "全部状态" },
   { value: "submitted", label: "已投递" },
-  { value: "drafted", label: "草稿" },
+  { value: "drafted", label: "草稿标记" },
   { value: "unknown", label: "待核实" },
 ];
 
 const STATUS_TEXT: Record<string, string> = {
   submitted: "已投递",
-  drafted: "草稿",
+  drafted: "草稿标记",
   unknown: "待核实",
   pending: "待复核（占用中）",
   new: "未投递",
@@ -53,7 +53,7 @@ const STATUS_TEXT: Record<string, string> = {
 const ACTIONS: { key: WorkbenchAction; label: string; hint: string }[] = [
   { key: "review", label: "复核", hint: "标记为已复核，不投递" },
   { key: "favorite", label: "收藏", hint: "加入收藏关系，不删岗位" },
-  { key: "prepare", label: "准备草稿", hint: "只填不发，草稿不对外发送" },
+  { key: "prepare", label: "准备草稿", hint: "本地模板，不发送；可查看已有正文或补生成" },
   { key: "enqueue", label: "加入待投", hint: "进待投队列，已投 / 待核实不可再次入队" },
 ];
 /** 筛选变更后的固定提示语（测试按这句断言，别随手改字）。 */
@@ -337,6 +337,7 @@ const REASON_TEXT: Record<string, string> = {
   ALREADY_REVIEWED: "此前已复核",
   ALREADY_FAVORITE: "此前已收藏",
   ALREADY_DRAFTED: "此前已准备草稿",
+  DRAFT_EMPTY: "未准备：岗位标题为空",
   ALREADY_ENQUEUED: "此前已加入待投",
   NOT_FOUND: "岗位不存在",
 };
@@ -363,6 +364,18 @@ const excluded = computed(() => {
 });
 
 const resultItems = computed(() => result.value?.items || []);
+
+const copyState = ref({ id: "", message: "" });
+watch(result, () => { copyState.value = { id: "", message: "" }; });
+
+async function copyDraft(id: string, text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    copyState.value = { id, message: "已复制" };
+  } catch {
+    copyState.value = { id, message: "无法访问剪贴板，请选中正文手动复制" };
+  }
+}
 
 function formatUpdated(ts: number | null | undefined): string {
   if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "本地快照没有这一项";
@@ -584,8 +597,23 @@ function formatUpdated(ts: number | null | undefined): string {
           :data-job-id="it.job_id"
           :data-result="it.result"
         >
-          {{ it.job_id }} · {{ RESULT_TEXT[it.result] || it.result }}
-          <span v-if="it.reason" data-testid="workbench-result-reason">· {{ reasonText(it.reason) }}</span>
+          {{ it.job_id }} ·
+          <span v-if="(it.reason === 'DRAFT_MISSING' || it.reason === 'DRAFTED' || it.reason === 'ALREADY_DRAFTED') && !it.draft_text?.trim()">
+            仅有历史标记，无正文，请重新准备草稿
+          </span>
+          <template v-else>
+            {{ RESULT_TEXT[it.result] || it.result }}
+            <span v-if="it.reason" data-testid="workbench-result-reason">· {{ reasonText(it.reason) }}</span>
+          </template>
+          <div v-if="it.draft_text?.trim()">
+            <label class="block">本地模板（未发送）
+              <textarea readonly rows="2" class="block w-full select-text text-fg bg-bg-raised"
+                :aria-label="it.job_id + ' 草稿正文'" :value="it.draft_text" />
+            </label>
+            <button type="button" class="underline" :aria-label="'复制 ' + it.job_id + ' 草稿'"
+              @click="copyDraft(it.job_id, it.draft_text || '')">复制正文</button>
+            <span role="status">{{ copyState.id === it.job_id ? copyState.message : '' }}</span>
+          </div>
         </li>
       </ul>
     </section>

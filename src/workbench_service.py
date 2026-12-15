@@ -11,8 +11,8 @@
   表结构由 ``src/storage/migrations/0013_workbench.sql`` 提供，必须经
   :meth:`WorkspaceStore.prepare` 应用。
 - 业务事实仍以原服务为准：``job_reviews.submitted`` 是唯一提交事实，
-  ``application_claims`` 是唯一未决占用；``prepare`` 只写
-  ``job_reviews.drafted=1``，不把草稿当成提交。
+  ``application_claims`` 是唯一未决占用；``prepare`` 原子写入
+  本地模板正文与 ``job_reviews.drafted=1``，不把草稿当成提交。
 - ``review`` 只写工作台内部复核标记（``workbench_items`` 里
   ``action='review' AND result='done'``）；权威复核仍归 YS-06，
   本服务不碰 ``review_service`` / ``tracking.json``。
@@ -245,12 +245,47 @@ _ITEM_SELECT = (
 
 
 def _batch_item(row: sqlite3.Row) -> dict[str, Any]:
-    return {
+    item = {
         "job_id": row["job_id"],
         "result": row["result"],
         "reason": row["reason"],
         "updated_at": int(row["updated_at"]),
     }
+    if row["reason"] in ("DRAFTED", "ALREADY_DRAFTED"):
+        draft_text = _review_draft(row["review_json"])
+        if draft_text:
+            item["draft_text"] = draft_text
+        else:
+            item["reason"] = "DRAFT_MISSING"
+    return item
+
+
+def _draft_content(title: Any) -> str:
+    """Build a factual local template from the job title only."""
+    job_title = title.strip() if isinstance(title, str) else ""
+    if not job_title:
+        return ""
+    return f"您好，想了解一下「{job_title}」岗位的工作内容和招聘流程，方便进一步沟通吗？"
+
+
+def _review_draft(review_json: Any) -> str:
+    try:
+        value = json.loads(review_json or "{}")
+    except (TypeError, ValueError):
+        return ""
+    text = value.get("workbench_draft") if isinstance(value, dict) else None
+    return text.strip() if isinstance(text, str) else ""
+
+
+def _with_review_draft(review_json: Any, draft: str) -> str:
+    try:
+        value = json.loads(review_json or "{}")
+    except (TypeError, ValueError):
+        value = {"legacy_review_json": review_json}
+    if not isinstance(value, dict):
+        value = {"legacy_review_json": review_json}
+    value["workbench_draft"] = draft
+    return _dump(value)
 
 
 def _board_item(row: sqlite3.Row, bucket: str) -> dict[str, Any]:
@@ -532,13 +567,13 @@ class WorkbenchService:
         复核行缺失按「未提交、未草稿」处理；``prepare`` 会补建该行。
         """
         job = connection.execute(
-            "SELECT 1 FROM jobs WHERE id = ?", (job_id,)
+            "SELECT title FROM jobs WHERE id = ?", (job_id,)
         ).fetchone()
         if job is None:
             return "failed", "NOT_FOUND"
 
         review = connection.execute(
-            "SELECT drafted, submitted FROM job_reviews WHERE job_id = ?",
+            "SELECT drafted, submitted, review_json FROM job_reviews WHERE job_id = ?",
             (job_id,),
         ).fetchone()
         submitted = bool(review["submitted"]) if review is not None else False
@@ -568,21 +603,32 @@ class WorkbenchService:
             return "done", _DONE_REASONS[action]
 
         if action == "prepare":
-            if drafted:
+            current_json = review["review_json"] if review is not None else "{}"
+            draft = _review_draft(current_json)
+            if drafted and draft:
                 return "skipped", "ALREADY_DRAFTED"
+            draft = draft or _draft_content(job["title"]).strip()
+            if not draft:
+                return "failed", "DRAFT_EMPTY"
+            review_json = _with_review_draft(current_json, draft)
             if review is None:
                 connection.execute(
                     "INSERT INTO job_reviews("
                     "job_id, drafted, submitted, review_json, updated_at"
-                    ") VALUES(?, 1, 0, '{}', ?)",
-                    (job_id, now),
+                    ") VALUES(?, 1, 0, ?, ?)",
+                    (job_id, review_json, now),
                 )
             else:
                 connection.execute(
-                    "UPDATE job_reviews SET drafted = 1, updated_at = ? "
+                    "UPDATE job_reviews SET drafted = 1, review_json = ?, updated_at = ? "
                     "WHERE job_id = ?",
-                    (now, job_id),
+                    (review_json, now, job_id),
                 )
+            saved = connection.execute(
+                "SELECT drafted, review_json FROM job_reviews WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if not saved or not saved["drafted"] or _review_draft(saved["review_json"]) != draft:
+                raise WorkbenchError("DRAFT_WRITE_FAILED", "草稿写入失败", status_code=500)
             return "done", _DONE_REASONS[action]
 
         if action == "enqueue":
@@ -625,8 +671,10 @@ class WorkbenchService:
         if head is None:
             raise WorkbenchError("NOT_FOUND", "批次不存在", status_code=404)
         rows = connection.execute(
-            "SELECT job_id, result, reason, updated_at FROM workbench_items "
-            "WHERE request_id = ? ORDER BY job_id",
+            "SELECT wi.job_id, wi.result, wi.reason, wi.updated_at, "
+            "jr.review_json FROM workbench_items wi "
+            "LEFT JOIN job_reviews jr ON jr.job_id = wi.job_id AND jr.drafted = 1 "
+            "WHERE wi.request_id = ? ORDER BY wi.job_id",
             (request_id,),
         ).fetchall()
         counts = {"total": len(rows), "done": 0, "skipped": 0, "failed": 0}

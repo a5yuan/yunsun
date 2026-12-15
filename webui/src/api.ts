@@ -1832,6 +1832,8 @@ export interface WorkbenchBatchItem {
   result: string;
   /** 后端稳定短码：REVIEWED / ALREADY_SUBMITTED / CLAIM_PENDING / NEEDS_VERIFICATION ... */
   reason?: string | null;
+  /** prepare 成功时存在；历史仅有 drafted 标记时缺失。 */
+  draft_text?: string;
   updated_at?: number;
 }
 
