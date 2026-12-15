@@ -55,11 +55,13 @@ from .routes_ai_gateway import router as _ai_gateway_router
 from .routes_discovery import router as _discovery_router
 from .routes_experts import router as _experts_router
 from .routes_library import router as _library_router
+from .routes_nl import goal_create_response as _goal_create_response
+from .routes_nl import router as _nl_router
 from .routes_plans import router as _plans_router
 from .routes_preferences import router as _preferences_router
 from .routes_runtime import router as _runtime_router
-from .routes_strategy import router as _strategy_router
 from .routes_skills import router as _skills_router
+from .routes_strategy import router as _strategy_router
 from .routes_workbench import router as _workbench_router
 from .routes_workspace import router as _workspace_router
 from .session import session
@@ -75,6 +77,9 @@ app.include_router(_runtime_router)
 
 # YS-23 A：多平台岗位检索（逐来源独立，失败不牵连其他来源）
 app.include_router(_discovery_router)
+
+# YS-25：自然语言条件解析（只生成预览，不搜索、不保存）
+app.include_router(_nl_router)
 
 # YS-24 R2：历史岗位检索（列表 / 最小详情）
 app.include_router(_library_router)
@@ -341,9 +346,9 @@ def api_list_goals():
 
 @app.post("/api/goals")
 def api_create_goal(body: dict):
-    """创建目标并写入第一版硬条件快照；首次引导直接复用该入口。"""
+    """创建目标并写入第一版硬条件快照；带 request_id 时防双击重复。"""
     try:
-        return {"ok": True, "goal": _goal_service.create(body)}
+        return _goal_create_response(_goal_service, body)
     except GoalError as exc:
         return _goal_error_response(exc)
 
