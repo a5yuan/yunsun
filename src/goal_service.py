@@ -339,6 +339,22 @@ class GoalService:
                     "AND state IN ('ready', 'running', 'paused')",
                     (goal_id,),
                 )
+                # YS-28：硬条件升版继承前版策略；前版缺行按默认 balanced。
+                strategy_row = connection.execute(
+                    "SELECT strategy FROM goal_search_strategy "
+                    "WHERE goal_id = ? AND version = ?",
+                    (goal_id, current["version"]),
+                ).fetchone()
+                inherited = (
+                    strategy_row["strategy"]
+                    if strategy_row is not None
+                    else "balanced"
+                )
+                connection.execute(
+                    "INSERT INTO goal_search_strategy(goal_id, version, strategy) "
+                    "VALUES(?, ?, ?)",
+                    (goal_id, next_version, inherited),
+                )
                 updates.extend(["version = ?", "hard_conditions = ?"])
                 params.extend([next_version, hard_json])
             if title is not _MISSING:
