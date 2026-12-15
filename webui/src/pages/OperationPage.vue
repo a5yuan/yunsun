@@ -11,6 +11,7 @@ import ConfigPanel from "@/components/ConfigPanel.vue";
 import CollapsedConfigPanel from "@/components/CollapsedConfigPanel.vue";
 import ControlBar from "@/components/ControlBar.vue";
 import GoalCard from "@/components/GoalCard.vue";
+import PlanCard from "@/components/PlanCard.vue";
 import PreferencesPanel from "@/components/PreferencesPanel.vue";
 import LogConsole from "@/components/LogConsole.vue";
 
@@ -75,6 +76,8 @@ onMounted(() => {
   <div class="flex h-full w-full flex-col min-h-0">
     <!-- 目标卡片（YS-10）：不新增导航页，放在操作页顶部 -->
     <GoalCard class="mx-4 mt-4" />
+    <!-- 目标计划（YS-19）：挂在目标卡片下方，展示六态与暂停/继续 -->
+    <PlanCard class="mx-4 mt-3" />
     <!-- 目标偏好（YS-17）：挂在目标卡片所在的操作页，不新增导航页 -->
     <PreferencesPanel class="mx-4 mt-3" />
 

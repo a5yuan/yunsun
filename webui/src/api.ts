@@ -584,6 +584,38 @@ export const api = {
       learning: enabled,
     }),
 
+  // ---- 目标计划（YS-19）----
+  // 契约来自 work/legion/echo-ys19-ui.md；Charlie R3 后端未落地前界面按此桩接。
+
+  getGoalPlans: (goalId: string) =>
+    goalFetch<GoalPlansResult>(
+      `/api/goals/${encodeURIComponent(goalId)}/plans`,
+      "GET",
+    ),
+
+  getPlan: (planId: string) =>
+    goalFetch<{ ok: boolean; plan?: GoalPlan; error?: string }>(
+      `/api/plans/${encodeURIComponent(planId)}`,
+      "GET",
+    ),
+
+  pausePlan: (planId: string) =>
+    goalFetch<PlanMutationResult>(
+      `/api/plans/${encodeURIComponent(planId)}/pause`,
+      "POST",
+    ),
+
+  resumePlan: (planId: string) =>
+    goalFetch<PlanMutationResult>(
+      `/api/plans/${encodeURIComponent(planId)}/resume`,
+      "POST",
+    ),
+
+  // ---- 技能运行（YS-18：岗位匹配依据，只读，不提交申请、不发起沟通）----
+
+  runSkill: (body: SkillRunBody) =>
+    goalFetch<SkillRunResult>("/api/skills/run", "POST", body),
+
   // ---- AI 筛选 / 填充 ----
 
   aiScreen: (body: AiScreenBody) =>
@@ -908,6 +940,106 @@ export interface PreferencesLearningResult {
   enabled_at?: number | null;
   code?: string;
   error?: string;
+}
+
+// ---- 目标计划（YS-19）----
+
+export type PlanState =
+  | "ready"
+  | "running"
+  | "paused"
+  | "done"
+  | "failed"
+  | "obsolete";
+
+export interface PlanStep {
+  seq: number;
+  skill: string;
+  task_id?: string | null;
+  /** 已有结果 = 该步完成；null / 缺省仍是待执行 */
+  result?: unknown;
+}
+
+export interface GoalPlan {
+  id: string;
+  goal_id: string;
+  version: number;
+  state: PlanState;
+  cause: string;
+  steps: PlanStep[];
+  next?: string | null;
+  excluded_reasons?: Array<string | Record<string, unknown>>;
+  created_at: number;
+  [k: string]: unknown;
+}
+
+export interface GoalPlansResult {
+  ok: boolean;
+  plans?: GoalPlan[];
+  /** 无合格岗位时的排除原因（可能挂在响应上，也可能挂在单个计划上） */
+  excluded_reasons?: Array<string | Record<string, unknown>>;
+  code?: string;
+  error?: string;
+}
+
+export interface PlanMutationResult {
+  ok: boolean;
+  plan?: GoalPlan;
+  code?: string;
+  error?: string;
+}
+
+// ---- 技能运行（YS-18）----
+
+export interface SkillRunBody {
+  skill: string;
+  skillVersion: number;
+  goalId: string;
+  goalVersion: number;
+  jobId: string;
+  taskId?: string;
+}
+
+export interface SkillEvidence {
+  field?: string;
+  value?: unknown;
+}
+
+export interface SkillReason {
+  text?: string;
+  rule?: string;
+  field?: string;
+  value?: unknown;
+  evidence?: SkillEvidence;
+  matched?: boolean;
+  eligible?: boolean;
+  kind?: string;
+  [k: string]: unknown;
+}
+
+export interface SkillRunResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  stage?: string;
+  path?: string;
+  traceId?: string;
+  fields?: string[];
+  score?: number;
+  reasons?: SkillReason[];
+  mismatches?: SkillReason[];
+  violations?: SkillReason[];
+  conflicts?: SkillReason[];
+  unknown?: Array<string | Record<string, unknown>>;
+  skill?: string;
+  skillVersion?: number;
+  goalId?: string;
+  goalVersion?: number;
+  jobId?: string;
+  taskId?: string;
+  evaluation?: Record<string, unknown>;
+  durationMs?: number;
+  [k: string]: unknown;
 }
 
 /**

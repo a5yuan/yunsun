@@ -19,7 +19,13 @@
  */
 import { computed, ref, watch } from "vue";
 import { GlassTag } from "@/ui";
-import type { Job } from "@/api";
+import {
+  api,
+  type Goal,
+  type Job,
+  type SkillReason,
+  type SkillRunResult,
+} from "@/api";
 
 /** 缺字段的统一说法：不空格、不猜、不拿相邻字段冒充。 */
 const MISSING = "本地快照没有这一项";
@@ -33,8 +39,12 @@ const props = withDefaults(
     platform?: string;
     /** 这条岗位已不在当前列表里（刷新后消失）：快照仍是真的，但别当成还在列表里 */
     stale?: boolean;
+    /** 当前任务号（可选）；匹配技能请求需要 taskId */
+    taskId?: string;
+    /** 已加载的目标列表（可选）；未传时点「查看匹配依据」才懒加载 */
+    goals?: Goal[];
   }>(),
-  { mode: "drawer", platform: "", stale: false },
+  { mode: "drawer", platform: "", stale: false, taskId: "" },
 );
 
 const emit = defineEmits<{
@@ -239,6 +249,316 @@ async function copyTitle() {
   if (ok) emit("copy-title", text);
 }
 
+// ============================================================================
+// YS-18：查看匹配依据（点击才请求；只读，不改评估、不发起沟通/申请）
+// ============================================================================
+const matchOpen = ref(false);
+const matchGoals = ref<Goal[]>([]);
+const matchGoalId = ref("");
+const matchGoalsLoading = ref(false);
+const matchGoalsError = ref("");
+const matchRequesting = ref(false);
+const matchResult = ref<SkillRunResult | null>(null);
+const matchError = ref<Record<string, unknown> | null>(null);
+const matchNotice = ref("");
+const matchDiscarded = ref(0);
+
+let matchToken = 0;
+let matchGoalsToken = 0;
+
+const matchGoalList = computed<Goal[]>(() =>
+  props.goals && props.goals.length ? props.goals : matchGoals.value,
+);
+const matchGoal = computed<Goal | null>(
+  () => matchGoalList.value.find((g) => g.id === matchGoalId.value) || null,
+);
+const matchGoalTitle = (g: Goal | null) => (g ? g.query || g.title || g.id : "未选择目标");
+const matchJobId = computed(() =>
+  pick(current.value, "job_id", "id", "security_id", "encrypt_job_id"),
+);
+const matchTaskId = computed(
+  () => props.taskId || pick(current.value, "task_id", "taskId") || "manual",
+);
+
+function syncMatchGoalSelection() {
+  const list = matchGoalList.value;
+  if (!list.length) {
+    matchGoalId.value = "";
+    return;
+  }
+  if (!list.some((g) => g.id === matchGoalId.value)) {
+    const first = list.find((g) => g.status === "active") || list[0];
+    matchGoalId.value = first.id;
+  }
+}
+
+async function loadMatchGoals() {
+  const token = ++matchGoalsToken;
+  matchGoalsLoading.value = true;
+  matchGoalsError.value = "";
+  try {
+    const res = await api.getGoals();
+    if (token !== matchGoalsToken) return;
+    if (!res || res.ok === false) {
+      throw new Error((res && res.error) || "目标读取失败");
+    }
+    matchGoals.value = res.goals || [];
+    syncMatchGoalSelection();
+    if (!matchGoals.value.length) {
+      matchGoalsError.value = "还没有目标：先在操作页保存目标，再查看匹配依据。";
+    }
+  } catch (e) {
+    if (token !== matchGoalsToken) return;
+    matchGoalsError.value = `目标读取失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    if (token === matchGoalsToken) matchGoalsLoading.value = false;
+  }
+}
+
+async function openMatch() {
+  if (matchOpen.value) return;
+  matchOpen.value = true;
+  matchError.value = null;
+  matchResult.value = null;
+  matchNotice.value = "";
+  if (props.goals && props.goals.length) {
+    syncMatchGoalSelection();
+    return;
+  }
+  await loadMatchGoals();
+}
+
+function closeMatch() {
+  if (matchRequesting.value) cancelMatch();
+  matchOpen.value = false;
+}
+
+async function runMatch() {
+  if (matchRequesting.value) return;
+  const goal = matchGoal.value;
+  if (!goal) {
+    matchError.value = {
+      ok: false,
+      code: "MISSING_INPUT",
+      error: "请先选择目标",
+      fields: ["goalId"],
+    };
+    return;
+  }
+  if (!matchJobId.value) {
+    matchError.value = {
+      ok: false,
+      code: "MISSING_INPUT",
+      error: "岗位缺少可用标识",
+      fields: ["jobId"],
+    };
+    return;
+  }
+  const token = ++matchToken;
+  const keyAtStart = jobKey.value;
+  matchRequesting.value = true;
+  matchError.value = null;
+  matchResult.value = null;
+  matchNotice.value = "";
+  const body: Record<string, unknown> = {
+    skill: "job.match",
+    skillVersion: 1,
+    goalId: goal.id,
+    goalVersion: goal.version,
+    jobId: matchJobId.value,
+    taskId: matchTaskId.value,
+  };
+  try {
+    const res = await api.runSkill(body as any);
+    // 取消 / 切行后迟到的回包必须丢弃，不能画到当前岗位上。
+    if (token !== matchToken || keyAtStart !== jobKey.value) {
+      matchDiscarded.value += 1;
+      return;
+    }
+    if (!res || res.ok === false) {
+      matchError.value = (res || { code: "INTERNAL", error: "匹配失败" }) as Record<
+        string,
+        unknown
+      >;
+      return;
+    }
+    matchResult.value = res;
+  } catch (e) {
+    if (token !== matchToken || keyAtStart !== jobKey.value) {
+      matchDiscarded.value += 1;
+      return;
+    }
+    matchError.value = {
+      ok: false,
+      code: "REQUEST_FAILED",
+      error: e instanceof Error ? e.message : String(e),
+    };
+  } finally {
+    if (token === matchToken) matchRequesting.value = false;
+  }
+}
+
+function cancelMatch() {
+  if (!matchRequesting.value) return;
+  matchToken += 1;
+  matchRequesting.value = false;
+  matchNotice.value = "已取消本次匹配；迟到的结果不会展示。";
+}
+
+const skillScore = computed<number | null>(() => {
+  const raw: unknown = matchResult.value?.score;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim() && Number.isFinite(Number(raw))) {
+    return Number(raw);
+  }
+  return null;
+});
+
+const matchIncomplete = computed(() => {
+  if (!matchResult.value) return false;
+  return skillScore.value == null || !Array.isArray(matchResult.value.reasons);
+});
+
+function reasonText(reason: unknown): string {
+  if (reason === null || reason === undefined) return "";
+  if (typeof reason === "string") return reason.trim();
+  if (typeof reason !== "object") return String(reason);
+  const obj = reason as SkillReason;
+  const base = String(
+    obj.text || obj.rule || (obj as any).reason || (obj as any).message || (obj as any).error || "",
+  ).trim();
+  const field = String(obj.evidence?.field || obj.field || "").trim();
+  const value = obj.evidence?.value !== undefined ? obj.evidence.value : obj.value;
+  const hasValue = value !== undefined && value !== null && String(value).trim() !== "";
+  const detail = field
+    ? `${field}${hasValue ? ` = ${String(value)}` : ""}`
+    : hasValue
+      ? String(value)
+      : "";
+  if (base && detail) return `${base}（${detail}）`;
+  if (base) return base;
+  if (detail) return detail;
+  try {
+    return JSON.stringify(reason);
+  } catch {
+    return String(reason);
+  }
+}
+
+function reasonIsMismatch(reason: unknown): boolean {
+  if (!reason || typeof reason !== "object") return false;
+  const obj = reason as SkillReason & Record<string, unknown>;
+  if (
+    obj.matched === false ||
+    obj.eligible === false ||
+    obj.ok === false ||
+    obj.pass === false
+  ) {
+    return true;
+  }
+  const kind = String(obj.kind || obj.type || obj.status || "").toLowerCase();
+  return ["mismatch", "fail", "failed", "conflict", "violation", "disqualified", "ineligible"].includes(
+    kind,
+  );
+}
+
+const matchReasons = computed<unknown[]>(() =>
+  Array.isArray(matchResult.value?.reasons) ? (matchResult.value!.reasons as unknown[]) : [],
+);
+
+function explicitMismatches(result: SkillRunResult | null): unknown[] | null {
+  if (!result) return null;
+  for (const key of ["mismatches", "violations", "conflicts", "non_matches"]) {
+    const value = (result as Record<string, unknown>)[key];
+    if (Array.isArray(value)) return value;
+  }
+  return null;
+}
+
+const matchedReasons = computed<unknown[]>(() => {
+  const explicit = explicitMismatches(matchResult.value);
+  if (explicit && explicit.length) {
+    return matchReasons.value.filter((r) => !reasonIsMismatch(r));
+  }
+  const negative = matchReasons.value.filter(reasonIsMismatch);
+  if (negative.length) {
+    return matchReasons.value.filter((r) => !reasonIsMismatch(r));
+  }
+  // 硬条件不符时后端可能用 eligible=false 表示：理由不能当符合项，也不用高分覆盖。
+  if (matchResult.value?.eligible === false) return [];
+  return matchReasons.value;
+});
+
+const mismatchedReasons = computed<unknown[]>(() => {
+  const explicit = explicitMismatches(matchResult.value);
+  if (explicit && explicit.length) return explicit;
+  const negative = matchReasons.value.filter(reasonIsMismatch);
+  if (negative.length) return negative;
+  if (matchResult.value?.eligible === false) return matchReasons.value;
+  return [];
+});
+
+const unknownReasons = computed<string[]>(() => {
+  const raw = matchResult.value?.unknown;
+  if (!raw) return [];
+  const list = Array.isArray(raw) ? raw : [raw];
+  return list.map((item) => reasonText(item)).filter(Boolean);
+});
+
+const matchErrorCode = computed(() => String(matchError.value?.code || ""));
+const matchErrorStage = computed(() => String(matchError.value?.stage || ""));
+const matchErrorPath = computed(() => String(matchError.value?.path || ""));
+const matchErrorTrace = computed(() => String(matchError.value?.traceId || ""));
+const matchErrorText = computed(() =>
+  String(
+    matchError.value?.error ||
+      matchError.value?.message ||
+      "匹配失败，请稍后重试或返回手动复核。",
+  ),
+);
+const fixableFields = computed<string[]>(() => {
+  const raw = matchError.value?.fields;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((x) => String(x)).filter(Boolean);
+});
+const matchResumeNote = computed(() => {
+  const goal = matchGoal.value;
+  if (!goal) return "";
+  return goal.resume_path
+    ? ""
+    : "目标未指定简历：仅按岗位条件判断，未比较经历。";
+});
+
+function locateField(field: string | undefined | null) {
+  if (!field) return;
+  const raw = String(field).replace(/^job\./, "");
+  const map: Record<string, string> = {
+    city: "location",
+    location: "location",
+    title: "title",
+    salary: "salary",
+    company: "company",
+    degree: "requirement",
+    experience: "requirement",
+    industry: "industry",
+    skills: "skills",
+    welfare: "welfare",
+    labels: "labels",
+    job_labels: "labels",
+    jd: "jd",
+    description: "jd",
+  };
+  const key = map[raw] || raw;
+  const root = document.querySelector('[data-testid="job-detail"]');
+  const target =
+    root?.querySelector(`[data-field="${key}"]`) ||
+    root?.querySelector(`[data-evidence-field="${raw}"]`);
+  (target as HTMLElement | null)?.scrollIntoView?.({
+    block: "center",
+    behavior: "smooth",
+  });
+}
+
 function receiveDetail(key: string, payload: Record<string, unknown> | null) {
   if (!key || key !== jobKey.value) {
     discarded.value += 1;
@@ -248,13 +568,44 @@ function receiveDetail(key: string, payload: Record<string, unknown> | null) {
   return true;
 }
 
-// 换行 = 换一份瞬态：已复制提示、迟到详情都不沿用上一行
+// 换行 = 换一份瞬态：已复制提示、迟到详情、匹配依据都不沿用上一行
 watch(jobKey, () => {
   copied.value = "";
   lateDetail.value = null;
+  matchToken += 1;
+  matchGoalsToken += 1;
+  matchOpen.value = false;
+  matchResult.value = null;
+  matchError.value = null;
+  matchNotice.value = "";
+  matchRequesting.value = false;
+  matchGoalsLoading.value = false;
+  matchGoalsError.value = "";
 });
 
-defineExpose({ jobKey, receiveDetail, discarded, copied, originalUrl });
+watch(
+  () => props.goals,
+  () => {
+    if (matchOpen.value) syncMatchGoalSelection();
+  },
+);
+
+defineExpose({
+  jobKey,
+  receiveDetail,
+  discarded,
+  copied,
+  originalUrl,
+  openMatch,
+  runMatch,
+  cancelMatch,
+  closeMatch,
+  matchOpen,
+  matchResult,
+  matchError,
+  matchDiscarded,
+  matchJobId,
+});
 </script>
 
 <template>
@@ -268,10 +619,10 @@ defineExpose({ jobKey, receiveDetail, discarded, copied, originalUrl });
       <!-- 头部：岗位名 / 薪资 / 关闭 -->
       <div class="flex items-start justify-between gap-3 px-4 py-3 border-b border-bg-border">
         <div class="min-w-0">
-          <h3 class="text-base font-semibold text-fg break-words">
+          <h3 class="text-base font-semibold text-fg break-words" data-field="title">
             {{ title || MISSING }}
           </h3>
-          <p class="text-fg mt-0.5 text-sm font-medium">
+          <p class="text-fg mt-0.5 text-sm font-medium" data-field="salary">
             {{ salary || MISSING }}
           </p>
         </div>
@@ -356,6 +707,236 @@ defineExpose({ jobKey, receiveDetail, discarded, copied, originalUrl });
         </dd>
       </dl>
 
+      <!-- 匹配依据（YS-18）：点开才请求，只读，不改评估 / 不发起沟通 -->
+      <div
+        class="px-4 py-3 border-t border-bg-border"
+        data-testid="match-evidence"
+      >
+        <div class="flex items-center gap-2 flex-wrap">
+          <h4 class="text-sm font-semibold text-fg">查看匹配依据</h4>
+          <span class="text-[11px] text-fg-subtle">
+            只读：不改评估，不发起沟通或申请
+          </span>
+          <span class="flex-1" />
+          <button
+            v-if="!matchOpen"
+            class="btn-ghost !py-1.5 text-xs"
+            data-testid="match-open"
+            @click="openMatch"
+          >查看匹配依据</button>
+          <button
+            v-else
+            class="btn-ghost !py-1.5 text-xs"
+            data-testid="match-close"
+            @click="closeMatch"
+          >收起</button>
+        </div>
+
+        <template v-if="matchOpen">
+          <p
+            v-if="matchGoalsLoading"
+            class="mt-2 text-xs text-fg-subtle"
+            data-testid="match-goals-loading"
+          >
+            读取可核对的目标中…
+          </p>
+          <p
+            v-else-if="matchGoalsError"
+            class="mt-2 text-xs text-rose-500"
+            role="alert"
+            data-testid="match-goals-error"
+          >
+            {{ matchGoalsError }}
+          </p>
+
+          <template v-else>
+            <div class="mt-2 flex items-center gap-2 flex-wrap">
+              <label class="text-xs text-fg-muted">
+                核对目标
+                <select
+                  v-model="matchGoalId"
+                  class="goal-field"
+                  aria-label="核对目标"
+                  data-testid="match-goal-select"
+                  :disabled="matchRequesting"
+                >
+                  <option v-for="g in matchGoalList" :key="g.id" :value="g.id">
+                    {{ matchGoalTitle(g) }}（v{{ g.version }}）
+                  </option>
+                </select>
+              </label>
+              <button
+                class="btn-ghost !py-1.5 text-xs"
+                data-testid="match-run"
+                :disabled="matchRequesting || !matchGoal"
+                @click="runMatch"
+              >
+                {{ matchRequesting ? "核对中…" : "开始核对" }}
+              </button>
+              <button
+                v-if="matchRequesting"
+                class="btn-ghost !py-1.5 text-xs"
+                data-testid="match-cancel"
+                @click="cancelMatch"
+              >取消</button>
+            </div>
+
+            <p
+              v-if="matchResumeNote"
+              class="mt-1.5 text-[11px] text-amber-600"
+              data-testid="match-resume-note"
+            >
+              {{ matchResumeNote }}
+            </p>
+
+            <p
+              v-if="matchRequesting"
+              class="mt-2 text-xs text-fg-muted"
+              role="status"
+              data-testid="match-pending"
+            >
+              正在核对「{{ title || MISSING }}」×「{{ matchGoalTitle(matchGoal) }}」…
+            </p>
+            <p
+              v-if="matchNotice"
+              class="mt-2 text-xs text-fg-subtle"
+              role="status"
+              data-testid="match-notice"
+            >
+              {{ matchNotice }}
+            </p>
+
+            <div
+              v-if="matchError"
+              class="mt-2 rounded-xl border border-rose-500/40 bg-bg-raised/50 p-3 text-xs"
+              role="alert"
+              data-testid="match-error"
+            >
+              <p class="text-rose-500 font-medium">匹配失败：{{ matchErrorText }}</p>
+              <p v-if="matchErrorCode" class="mt-1 text-fg-muted" data-testid="match-error-code">
+                错误码：{{ matchErrorCode }}
+              </p>
+              <p v-if="matchErrorStage" class="mt-1 text-fg-muted" data-testid="match-error-stage">
+                出错环节：{{ matchErrorStage }}
+              </p>
+              <p v-if="matchErrorPath" class="mt-1 text-fg-muted" data-testid="match-error-path">
+                位置：{{ matchErrorPath }}
+              </p>
+              <p v-if="matchErrorTrace" class="mt-1 text-fg-subtle" data-testid="match-error-trace">
+                追踪号：{{ matchErrorTrace }}
+              </p>
+              <p
+                v-if="fixableFields.length"
+                class="mt-1 text-fg-muted"
+                data-testid="match-error-fields"
+              >
+                可修正字段：{{ fixableFields.join("、") }}
+              </p>
+              <div class="mt-2 flex flex-wrap gap-2">
+                <button
+                  class="btn-ghost !py-1 text-xs"
+                  data-testid="match-retry"
+                  :disabled="matchRequesting"
+                  @click="runMatch"
+                >重试</button>
+                <button
+                  class="btn-ghost !py-1 text-xs"
+                  data-testid="match-manual"
+                  @click="emit('close')"
+                >返回手动复核</button>
+              </div>
+            </div>
+
+            <div
+              v-else-if="matchResult && matchIncomplete"
+              class="mt-2 rounded-xl border border-amber-500/40 bg-bg-raised/50 p-3 text-xs"
+              role="alert"
+              data-testid="match-incomplete"
+            >
+              <p class="text-amber-600 font-medium">
+                匹配结果不完整（缺少分数或依据），不展示半成品分数。
+              </p>
+              <button
+                class="mt-2 btn-ghost !py-1 text-xs"
+                data-testid="match-retry"
+                :disabled="matchRequesting"
+                @click="runMatch"
+              >重新核对</button>
+            </div>
+
+            <div
+              v-else-if="matchResult"
+              class="mt-3 flex flex-col gap-2"
+              data-testid="match-result"
+            >
+              <div class="flex items-baseline gap-2 flex-wrap">
+                <span class="text-sm font-semibold text-fg" data-testid="match-score">
+                  {{ skillScore }} 分
+                </span>
+                <span
+                  v-if="mismatchedReasons.length"
+                  class="text-[11px] text-amber-600"
+                  data-testid="match-mismatch-warning"
+                >
+                  存在不符合项：硬条件差异见下方，不能用分数覆盖。
+                </span>
+              </div>
+
+              <div class="grid gap-2 md:grid-cols-3">
+                <section
+                  class="rounded-xl border border-border bg-bg-raised/40 p-2.5 flex flex-col gap-1"
+                  data-testid="match-col-match"
+                >
+                  <h5 class="text-xs font-semibold text-fg-muted">符合项</h5>
+                  <p v-if="!matchedReasons.length" class="text-[11px] text-fg-subtle">暂无符合项</p>
+                  <ul v-else class="text-[11px] text-fg-muted grid gap-1 list-disc pl-3">
+                    <li
+                      v-for="(r, idx) in matchedReasons"
+                      :key="`match-${idx}`"
+                      :data-evidence-field="(r as any)?.evidence?.field || (r as any)?.field || ''"
+                      @click="locateField((r as any)?.evidence?.field || (r as any)?.field)"
+                    >
+                      {{ reasonText(r) }}
+                    </li>
+                  </ul>
+                </section>
+
+                <section
+                  class="rounded-xl border border-border bg-bg-raised/40 p-2.5 flex flex-col gap-1"
+                  data-testid="match-col-mismatch"
+                >
+                  <h5 class="text-xs font-semibold text-fg-muted">不符合项</h5>
+                  <p v-if="!mismatchedReasons.length" class="text-[11px] text-fg-subtle">暂无不符合项</p>
+                  <ul v-else class="text-[11px] text-fg-muted grid gap-1 list-disc pl-3">
+                    <li
+                      v-for="(r, idx) in mismatchedReasons"
+                      :key="`mismatch-${idx}`"
+                      :data-evidence-field="(r as any)?.evidence?.field || (r as any)?.field || ''"
+                      @click="locateField((r as any)?.evidence?.field || (r as any)?.field)"
+                    >
+                      {{ reasonText(r) }}
+                    </li>
+                  </ul>
+                </section>
+
+                <section
+                  class="rounded-xl border border-border bg-bg-raised/40 p-2.5 flex flex-col gap-1"
+                  data-testid="match-col-unknown"
+                >
+                  <h5 class="text-xs font-semibold text-fg-muted">资料不足项</h5>
+                  <p v-if="!unknownReasons.length" class="text-[11px] text-fg-subtle">暂无资料不足项</p>
+                  <ul v-else class="text-[11px] text-fg-muted grid gap-1 list-disc pl-3">
+                    <li v-for="(u, idx) in unknownReasons" :key="`unknown-${idx}`">
+                      {{ u }}
+                    </li>
+                  </ul>
+                </section>
+              </div>
+            </div>
+          </template>
+        </template>
+      </div>
+
       <!-- 职责 -->
       <div class="px-4 pb-3">
         <h4 class="text-sm font-semibold text-fg mb-1.5">职位描述</h4>
@@ -408,5 +989,14 @@ defineExpose({ jobKey, receiveDetail, discarded, copied, originalUrl });
 <style scoped>
 .detail-scroll {
   overflow-y: auto;
+}
+.goal-field {
+  margin-top: 4px;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  color: var(--fg);
+  font-size: 0.78rem;
 }
 </style>

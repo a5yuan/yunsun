@@ -453,7 +453,7 @@ onMounted(load);
           <span class="font-medium text-fg">{{ row.to }}</span>
         </li>
       </ul>
-      <p class="mt-3 text-xs text-fg-muted">将产生版本 {{ nextVersion }}（当前 {{ goal?.version }}）。取消不写库。</p>
+      <p class="mt-3 text-xs text-fg-muted">将产生版本 {{ nextVersion }}（当前 {{ goal?.version }}）。确认后旧版本下的计划会停止并标为历史，不能继续执行；取消不写库。</p>
       <template #footer>
         <div class="flex gap-2 justify-end">
           <GlassButton size="sm" variant="ghost" :disabled="busy" @click="cancelConfirm">取消</GlassButton>
