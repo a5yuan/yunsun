@@ -53,6 +53,7 @@ from src.update import UpdateError, apply_update, check_latest, download
 
 from .routes_ai_gateway import router as _ai_gateway_router
 from .routes_discovery import router as _discovery_router
+from .routes_experts import router as _experts_router
 from .routes_library import router as _library_router
 from .routes_plans import router as _plans_router
 from .routes_preferences import router as _preferences_router
@@ -75,6 +76,9 @@ app.include_router(_discovery_router)
 
 # YS-24 R2：历史岗位检索（列表 / 最小详情）
 app.include_router(_library_router)
+
+# YS-22：按需简历分析专家试点（默认关闭）
+app.include_router(_experts_router)
 
 # YS-27 A：批量复核与投递工作台（只记录内部结果，不发送）
 app.include_router(_workbench_router)
