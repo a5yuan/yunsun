@@ -60,11 +60,30 @@ class LocalDraftTests(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE job_reviews SET review_json = ? WHERE job_id = 'fresh'",
                             (json.dumps({'workbench_draft': '  '}),))
-        item = service.get_batch('original')['items'][0]
-        self.assertEqual(item['reason'], 'DRAFT_MISSING')
+        batch = service.get_batch('original')
+        item = batch['items'][0]
+        self.assertEqual((item['result'], item['reason']), ('failed', 'DRAFT_MISSING'))
         self.assertNotIn('draft_text', item)
+        self.assertEqual(batch['counts'], {'total': 1, 'done': 0, 'skipped': 0, 'failed': 1})
+        self.assertEqual(batch['state'], 'failed')
+        replay = service.submit_batch('original', ['fresh'], 'prepare')
+        self.assertEqual(replay, {'replayed': True, 'batch': batch})
+        self.assertEqual(self.db.execute('SELECT result, reason FROM workbench_items').fetchall(),
+                         [('done', 'DRAFTED')])
         service.submit_batch('repair', ['fresh'], 'prepare')
         self.assertIn('测试', service.get_batch('repair')['items'][0]['draft_text'])
+
+    def test_missing_already_drafted_body_makes_batch_partial(self):
+        service = WorkbenchService()
+        service.submit_batch('seed', ['fresh'], 'prepare')
+        service.submit_batch('mixed', ['fresh', 'legacy'], 'prepare')
+        with self.db:
+            self.db.execute("DELETE FROM job_reviews WHERE job_id = 'fresh'")
+        batch = service.get_batch('mixed')
+        self.assertEqual(batch['counts'], {'total': 2, 'done': 1, 'skipped': 0, 'failed': 1})
+        self.assertEqual(batch['state'], 'partial')
+        self.assertEqual({i['job_id']: (i['result'], i['reason']) for i in batch['items']},
+                         {'fresh': ('failed', 'DRAFT_MISSING'), 'legacy': ('done', 'DRAFTED')})
 
     def test_failed_write_rolls_back_batch(self):
         self.db.executescript('''

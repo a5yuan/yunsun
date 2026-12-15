@@ -256,6 +256,7 @@ def _batch_item(row: sqlite3.Row) -> dict[str, Any]:
         if draft_text:
             item["draft_text"] = draft_text
         else:
+            item["result"] = "failed"
             item["reason"] = "DRAFT_MISSING"
     return item
 
@@ -677,10 +678,11 @@ class WorkbenchService:
             "WHERE wi.request_id = ? ORDER BY wi.job_id",
             (request_id,),
         ).fetchall()
-        counts = {"total": len(rows), "done": 0, "skipped": 0, "failed": 0}
+        items = [_batch_item(row) for row in rows]
+        counts = {"total": len(items), "done": 0, "skipped": 0, "failed": 0}
         pending = 0
-        for row in rows:
-            result = row["result"]
+        for item in items:
+            result = item["result"]
             if result == "pending":
                 pending += 1
             else:
@@ -702,7 +704,7 @@ class WorkbenchService:
             "created_at": int(head["created_at"]),
             "state": state,
             "counts": counts,
-            "items": [_batch_item(row) for row in rows],
+            "items": items,
         }
 
     def _bucket_counts(self, connection: sqlite3.Connection) -> dict[str, int]:
