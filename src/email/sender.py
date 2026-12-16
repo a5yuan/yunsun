@@ -19,7 +19,7 @@ import threading
 import time
 from datetime import datetime
 from email.message import EmailMessage
-from email.utils import make_msgid
+from email.utils import formatdate, make_msgid
 from html import escape as html_escape
 
 from src.config import output_base_dir
@@ -172,6 +172,8 @@ def _build_message(draft: dict, cfg: dict) -> tuple[EmailMessage, str]:
         msg["From"] = user
     msg["Subject"] = str(draft.get("subject") or "").strip()
     msg["Message-ID"] = message_id
+    # Date 头必须自己写：QQ 邮箱网页端和 IMAP APPEND 的副本都靠它排序/显示时间
+    msg["Date"] = formatdate(localtime=True)
 
     body = str(draft.get("body") or "")
     msg.set_content(body)

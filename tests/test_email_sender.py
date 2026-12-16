@@ -153,6 +153,8 @@ class TestSuccessPath(SenderCase):
         self.assertEqual(msg["To"], "hr@example.com")
         self.assertEqual(msg["Subject"], "应聘 后端工程师")
         self.assertEqual(msg["Message-ID"], result["message_id"])
+        # Date 头必须自己写：QQ 邮箱网页端和 IMAP APPEND 的副本靠它显示时间
+        self.assertTrue(msg["Date"], "缺 Date 头 → 邮箱里显示不出时间")
         body = msg.get_body(preferencelist=("plain",))
         self.assertIsNotNone(body)
         self.assertEqual(body.get_content().strip(), "您好，随信附上简历。")
