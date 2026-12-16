@@ -49,6 +49,15 @@ NOTE_SALARY = "面议"
 _NOTE_ID_RE = re.compile(r"/explore/([^/?#]+)")
 _UNSUPPORTED = "unsupported: delivery_mode_email"
 
+# 「筛选 → 发布时间」的文案（页面上的原始选项，只有这四档）。
+TIME_RANGE_LABELS = {
+    "day": "一天内",
+    "week": "一周内",
+    "half_year": "半年内",
+    "all": "不限",
+}
+DEFAULT_TIME_RANGE = "day"
+
 
 def _dt(fn: str, msg: str, data: dict | None = None):
     """写入 tracer（延迟导入避免循环依赖；缺失时静默）。"""
@@ -86,6 +95,8 @@ class XhsAdapter:
     supports_job_nature = False
     supports_degree = False
     supports_experience = False
+    # 「发布时间」是页面筛选面板里的选项，不是 URL 参数（见 apply_search_filters）
+    supports_time_range = True
     # 关键词搜索是唯一路线：关掉会清空 query 停在首页干等 2 分钟
     requires_keyword_search = True
 
@@ -105,6 +116,13 @@ class XhsAdapter:
         # 实测详情浮层约 2s 才把 note id 写进 URL；1s 会把成功点击误判成失败。
         land = self._click_timing.get("click_land_timeout_s", 2.5)
         self._click_land_timeout = float(land) if land is not None else 2.5
+        # 点完「发布时间」筛选后列表原地重拉（不清空）；实测 ~2.5s 标题才换，
+        # 给 8s 余量。超时不致命——采集器照常读当前列表。
+        fwait = self._click_timing.get("filter_wait_s", 8.0)
+        self._filter_wait = float(fwait) if fwait is not None else 8.0
+        # 点开筛选面板后最多重试几次（每次 0.2s）——面板是异步渲染的
+        tries = self._click_timing.get("filter_open_retries", 25)
+        self._filter_open_retries = int(tries) if tries is not None else 25
         # 同一实例内缓存卡片标题 / 作者；read_detail 时页面已经换成详情浮层，
         # 列表 DOM 可能不在，靠这里补 title / company。
         # 从小红书详情浮层回到列表时用得上：详情是同一标签页内的路由切换，
@@ -212,6 +230,57 @@ class XhsAdapter:
             return False
         qs = parse_qs(parsed.query)
         return qs.get("keyword", [""])[0] == (c.get("query") or "")
+
+    def apply_search_filters(self, c: SearchCriteria) -> dict:
+        """在搜索页「筛选」面板里点选「发布时间」（默认一天内=当天）。
+
+        小红书的时间范围不是 URL 参数，只能在结果页上点；点完列表会重新拉取。
+        面板异步渲染 —— 探针一步一调用（opened → picked），不在 JS 里
+        setTimeout 轮询：后台标签页 setTimeout 被节流到 1s/次，会拖过 CDP 超时。
+        返回 {ok, applied, label, reason}。页面结构变化不致命，调用方只记日志。
+        """
+        if self.page is None:
+            return {"ok": False, "reason": "no_page"}
+        key = str(c.get("time_range") or "").strip() or DEFAULT_TIME_RANGE
+        label = TIME_RANGE_LABELS.get(key)
+        if not label:
+            return {"ok": False, "reason": f"unknown_time_range:{key}"}
+        before = [j["job_id"] for j in (self.list_jobs().get("jobs") or [])]
+        js = load_js("xhs_filter.js", {"__XHS_TIME_LABEL__": json.dumps(label, ensure_ascii=False)})
+        raw: dict = {}
+        for _ in range(self._filter_open_retries):
+            try:
+                raw = _json_value(self.page.get_value(self.page.evaluate(js)), {})
+            except StopError:
+                raise
+            except Exception as exc:
+                _dt("apply_search_filters", "exception",
+                    {"exc_type": type(exc).__name__, "exc": str(exc)})
+                return {"ok": False, "reason": f"evaluate_failed:{type(exc).__name__}"}
+            if not isinstance(raw, dict):
+                return {"ok": False, "reason": "bad_result"}
+            if raw.get("stage") != "opened":
+                break
+            time.sleep(0.2)  # 等面板渲染出来再调一次
+        if not raw.get("ok"):
+            return {"ok": False, "reason": str(raw.get("reason") or "filter_failed")}
+        if raw.get("stage") == "opened":
+            return {"ok": False, "reason": "panel_not_open"}
+        applied = bool(raw.get("applied"))
+        if applied:
+            self._wait_list_change(before)
+        return {"ok": True, "applied": applied, "label": label, "reason": ""}
+
+    def _wait_list_change(self, before, timeout: float | None = None) -> bool:
+        """点完筛选后列表是原地替换（不清空），等首尾 id 变化再继续。"""
+        timeout = self._filter_wait if timeout is None else timeout
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(0.4)
+            ids = [j["job_id"] for j in (self.list_jobs().get("jobs") or [])]
+            if ids and ids != before:
+                return True
+        return False
 
     def wait_results(self, timeout: float = 14.0) -> Ready:
         deadline = time.time() + timeout

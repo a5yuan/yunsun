@@ -144,6 +144,8 @@ class StartParams(BaseModel):
     degrees: list[str] = []
     experience: list[str] = []
     salary_fuzzy: bool = False
+    # 发布时间范围（小红书「筛选 → 发布时间」）：day（默认当天）/ week / half_year / all
+    time_range: str = ""
 
 
 class AckBody(BaseModel):
@@ -195,6 +197,7 @@ def platform_catalog() -> list[dict]:
     defaults = {
         "supports_city": True, "supports_salary": True, "supports_job_nature": True,
         "supports_degree": True, "supports_experience": True,
+        "supports_time_range": False,
         "requires_keyword_search": False,
     }
     _platform_cache = []

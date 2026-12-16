@@ -40,6 +40,8 @@ class SearchCriteria(TypedDict, total=False):
     salary_min: int | None
     salary_max: int | None
     salary_fuzzy: bool
+    # 发布时间范围（小红书「筛选 → 发布时间」）：day / week / half_year / all
+    time_range: str
 
 
 class JobCard(TypedDict):

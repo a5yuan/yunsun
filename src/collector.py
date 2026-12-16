@@ -176,6 +176,31 @@ def _reconnect_page(browser, adapter, ctrl):
     return True
 
 
+def _apply_search_filters(adapter, criteria, ctrl):
+    """平台可选的搜索页筛选（小红书「发布时间」）。适配器没实现就跳过。
+
+    这类筛选不是 URL 参数，只能在结果页上点；失败不致命，照常往下采。
+    """
+    fn = getattr(adapter, "apply_search_filters", None)
+    if not callable(fn):
+        return None
+    try:
+        res = fn(criteria) or {}
+    except StopError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        ctrl.log(f"    [!] 应用平台筛选失败（忽略）: {exc}")
+        return None
+    if res.get("ok"):
+        if res.get("applied"):
+            ctrl.log(f"    [+] 已应用平台筛选: 发布时间={res.get('label') or ''}")
+        else:
+            ctrl.log(f"    [*] 平台筛选已是目标值: 发布时间={res.get('label') or ''}")
+    else:
+        ctrl.log(f"    [!] 平台筛选未生效: {res.get('reason') or '未知原因'}")
+    return res
+
+
 @_trace_span("BE-INTERNAL", "collector.py:_goto_search", "执行搜索结果页导航", scope="collect-start")
 def _goto_search(browser, adapter, criteria, ctrl):
     """按检索条件导航到搜索结果页，并等待列表。返回 Ready 字典。"""
@@ -215,7 +240,7 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
                    keyword_search=True, query="", city_code=None, city_name=None,
                    salary_min=None, salary_max=None, tag_sync=False,
                    job_type="", degrees=None, experience=None, salary_fuzzy=False,
-                   speed=None, site=None):
+                   speed=None, site=None, time_range=None):
     ctrl = controller or ConsoleController()
 
     # speed 显式传入时优先；旧的 fast / safe_mode 参数继续兼容
@@ -290,6 +315,7 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
         salary_min=salary_min,
         salary_max=salary_max,
         salary_fuzzy=salary_fuzzy,
+        time_range=(time_range or "").strip(),
     )
 
     ctrl.log(f"\n   已有数据: {len(writer.all_jobs)} 条")
@@ -614,6 +640,9 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
         # ── L4: 搜索结果已加载，继续 Step 3 ─────────────────────────
         _dt("L4", "run_collection", "search_results_ready")
         ctrl.log("    [+] 搜索结果已加载")
+        # 平台可选的搜索页筛选（小红书「发布时间」，默认一天内）。必须在结果页
+        # 就绪后点——这个筛选不是 URL 参数，是页面筛选面板里的选项。
+        _apply_search_filters(adapter, criteria, ctrl)
         if salary_min is not None or salary_max is not None:
             lo = salary_min if salary_min is not None else "-"
             hi = salary_max if salary_max is not None else "-"
@@ -963,6 +992,8 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
             stale_rounds = 0
             pending_reload_fp = pre_fp
             adapter.wait_results(timeout=RELOAD_WAIT_TIMEOUT)
+            # reload 会把页面筛选重置成「不限」（实测），要重新点回来
+            _apply_search_filters(adapter, criteria, ctrl)
             _t("reload", _t0)
             continue
 

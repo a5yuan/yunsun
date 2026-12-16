@@ -24,6 +24,7 @@ const caps = computed(() => {
     jobNature: p?.supports_job_nature !== false,
     degree: p?.supports_degree !== false,
     experience: p?.supports_experience !== false,
+    timeRange: p?.supports_time_range === true,
     requiresKeyword: p?.requires_keyword_search === true,
   };
 });
@@ -54,6 +55,14 @@ const SPEED_OPTIONS = [
   { label: "慢速（安全模式）", value: "slow" },
   { label: "中速", value: "normal" },
   { label: "快速（无人工延迟）", value: "fast" },
+];
+
+// 小红书搜索页「筛选 → 发布时间」的四个选项（页面原文），默认一天内=当天
+const TIME_RANGE_OPTIONS = [
+  { label: "一天内（当天）", value: "day" },
+  { label: "一周内", value: "week" },
+  { label: "半年内", value: "half_year" },
+  { label: "不限", value: "all" },
 ];
 
 function onSpeedChange(v: string) {
@@ -332,6 +341,17 @@ async function confirmReset() {
           </button>
         </div>
       </div>
+    </div>
+
+    <!-- 发布时间（小红书「筛选 → 发布时间」，默认一天内=当天） -->
+    <div v-if="caps.timeRange">
+      <label class="field-label">发布时间</label>
+      <GlassSelect
+        :model-value="engine.params.time_range || 'day'"
+        :options="TIME_RANGE_OPTIONS"
+        :disabled="engine.selectedRunning"
+        @update:model-value="(v) => (engine.params.time_range = v)"
+      />
     </div>
 
     <!-- 城市（仅关键词路线，且平台支持） -->

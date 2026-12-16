@@ -22,6 +22,8 @@ export interface PlatformInfo {
   supports_job_nature?: boolean;
   supports_degree?: boolean;
   supports_experience?: boolean;
+  /** 发布时间范围筛选（小红书「筛选 → 发布时间」），不是 URL 参数 */
+  supports_time_range?: boolean;
   /** 关键词搜索是唯一路线（小红书），关掉会停在首页干等 */
   requires_keyword_search?: boolean;
   /**
@@ -52,6 +54,8 @@ export interface StartParams {
   degrees: string[];
   experience: string[];
   salary_fuzzy: boolean;
+  /** 发布时间范围（小红书）：day（默认当天）/ week / half_year / all */
+  time_range?: string;
 }
 
 export interface City {

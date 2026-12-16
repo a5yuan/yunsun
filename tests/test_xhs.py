@@ -41,6 +41,9 @@ class FakeXhsPage:
         self.login_container = login_container
         self.click_lands = click_lands
         self.synthetic_lands = synthetic_lands
+        self.filter_calls = []
+        self.filter_result = {"ok": True, "stage": "picked", "applied": True, "label": "一天内"}
+        self.filter_results = []
         self.evaluate_calls = []
         self.cdp_calls = []
         self.brought_to_front = 0
@@ -83,6 +86,11 @@ class FakeXhsPage:
                 "ok": False, "index": -1, "total": len(self.cards),
                 "reason": "card_not_found",
             })
+        if "xhs:filter" in expression:
+            self.filter_calls.append(expression)
+            if self.filter_results:
+                return json.dumps(self.filter_results.pop(0))
+            return json.dumps(self.filter_result)
         if "xhs:detail" in expression:
             return json.dumps(self.detail)
         if "xhs:login" in expression:
@@ -234,6 +242,81 @@ class TestXhsIdentity(unittest.TestCase):
         self.assertEqual(XhsAdapter(FakeXhsPage()).scroll_position(), {"scrollTop": 42})
         self.assertEqual(XhsAdapter(None).scroll_position(), {"scrollTop": 0})
         self.assertEqual(XhsAdapter(ExplodingPage()).scroll_position(), {"scrollTop": 0})
+
+
+class TestXhsTimeFilter(unittest.TestCase):
+    """小红书「筛选 → 发布时间」：默认当天（一天内），可配置。"""
+
+    def test_default_day_maps_to_yitiannei(self):
+        page = FakeXhsPage(cards_fixture())
+        adapter = XhsAdapter(page, {"filter_wait_s": 0.05})
+        res = adapter.apply_search_filters({"query": "AI"})
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["applied"])
+        self.assertEqual(res["label"], "一天内")
+        self.assertEqual(len(page.filter_calls), 1)
+        self.assertIn("一天内", page.filter_calls[0])
+        self.assertIn("发布时间", page.filter_calls[0])
+
+    def test_explicit_week_label(self):
+        page = FakeXhsPage(cards_fixture())
+        adapter = XhsAdapter(page, {"filter_wait_s": 0.05})
+        res = adapter.apply_search_filters({"query": "AI", "time_range": "week"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["label"], "一周内")
+        self.assertIn("一周内", page.filter_calls[0])
+
+    def test_already_active_does_not_click(self):
+        page = FakeXhsPage(cards_fixture())
+        page.filter_result = {"ok": True, "applied": False, "already": True, "label": "一天内"}
+        adapter = XhsAdapter(page, {"filter_wait_s": 0.05})
+        res = adapter.apply_search_filters({"query": "AI"})
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["applied"])
+
+    def test_unknown_time_range_is_error(self):
+        page = FakeXhsPage(cards_fixture())
+        res = XhsAdapter(page, {"filter_wait_s": 0.05}).apply_search_filters(
+            {"query": "AI", "time_range": "nope"})
+        self.assertFalse(res["ok"])
+        self.assertIn("unknown_time_range", res["reason"])
+        self.assertEqual(page.filter_calls, [])
+
+    def test_filter_failure_is_reported_not_raised(self):
+        page = FakeXhsPage(cards_fixture())
+        page.filter_result = {"ok": False, "reason": "no_time_group"}
+        res = XhsAdapter(page, {"filter_wait_s": 0.05}).apply_search_filters({"query": "AI"})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "no_time_group")
+
+    def test_no_page_is_error(self):
+        res = XhsAdapter(None).apply_search_filters({"query": "AI"})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "no_page")
+
+    def test_time_range_capability_declared(self):
+        self.assertTrue(getattr(XhsAdapter, "supports_time_range", False))
+
+    def test_opened_then_picked_retries(self):
+        """面板异步渲染：第一次只点开（stage=opened），重试后选中并收起。"""
+        page = FakeXhsPage(cards_fixture())
+        page.filter_results = [
+            {"ok": True, "stage": "opened"},
+            {"ok": True, "stage": "picked", "applied": True, "label": "一天内"},
+        ]
+        adapter = XhsAdapter(page, {"filter_wait_s": 0.05})
+        res = adapter.apply_search_filters({"query": "AI"})
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["applied"])
+        self.assertEqual(len(page.filter_calls), 2)
+
+    def test_panel_never_opens_reports_panel_not_open(self):
+        page = FakeXhsPage(cards_fixture())
+        page.filter_result = {"ok": True, "stage": "opened"}
+        adapter = XhsAdapter(page, {"filter_wait_s": 0.05, "filter_open_retries": 2})
+        res = adapter.apply_search_filters({"query": "AI"})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "panel_not_open")
 
 
 class TestXhsList(unittest.TestCase):
@@ -528,6 +611,12 @@ class FakeBrowser:
                 }],
                 "total": 1,
             })
+        if "xhs:filter" in expression:
+            # 发布时间筛选：already 了就不点，避免等列表刷新
+            self.filter_exprs = getattr(self, "filter_exprs", [])
+            self.filter_exprs.append(expression)
+            return json.dumps({"ok": True, "applied": False, "already": True,
+                               "label": "一天内"})
         if "xhs:click" in expression:
             match = re.search(r'const id = ("[^"]*");', expression)
             self._pending_id = json.loads(match.group(1)) if match else ""
@@ -644,6 +733,41 @@ class TestXhsFullPipeline(unittest.TestCase):
         # 正文里没写公司名 → company 为空，作者单独记在 author（ADR-0009）
         self.assertEqual(saved[0]["company"], "")
         self.assertEqual(saved[0]["author"], "招聘小李")
+
+    def test_run_collection_applies_time_range_filter_after_results_ready(self):
+        """搜索结果就绪后要点「发布时间」筛选；time_range 默认当天（一天内）。"""
+        FakeBrowser.instances.clear()
+        ctrl = QuietController()
+        with tempfile.TemporaryDirectory() as out_dir:
+            config = {"output_dir": out_dir}
+            with mock.patch("src.collector.BrowserManager", FakeBrowser), \
+                    mock.patch("src.collector.get_config", return_value=config), \
+                    mock.patch("src.storage.events.get_config", return_value=config):
+                run_collection(
+                    count=1, site="xhs", query="AI", keyword_search=True,
+                    tag="xhscheck", speed="fast", controller=ctrl,
+                )
+        browser = FakeBrowser.instances[-1]
+        exprs = getattr(browser, "filter_exprs", [])
+        self.assertTrue(exprs, "结果页就绪后应调用 apply_search_filters")
+        self.assertIn("一天内", exprs[0])
+
+    def test_run_collection_passes_explicit_time_range(self):
+        FakeBrowser.instances.clear()
+        ctrl = QuietController()
+        with tempfile.TemporaryDirectory() as out_dir:
+            config = {"output_dir": out_dir}
+            with mock.patch("src.collector.BrowserManager", FakeBrowser), \
+                    mock.patch("src.collector.get_config", return_value=config), \
+                    mock.patch("src.storage.events.get_config", return_value=config):
+                run_collection(
+                    count=1, site="xhs", query="AI", keyword_search=True,
+                    tag="xhscheck", speed="fast", controller=ctrl, time_range="week",
+                )
+        browser = FakeBrowser.instances[-1]
+        exprs = getattr(browser, "filter_exprs", [])
+        self.assertTrue(exprs)
+        self.assertIn("一周内", exprs[0])
 
 
 if __name__ == "__main__":

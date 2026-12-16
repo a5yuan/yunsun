@@ -335,7 +335,7 @@ START_PARAM_KEYS = {
     "count", "browser_type", "site", "safe_mode", "fast", "speed", "new_chrome",
     "tag", "keyword_search", "query", "city_code", "city_name",
     "salary_min", "salary_max", "tag_sync", "onboarding_completed",
-    "job_type", "degrees", "experience", "salary_fuzzy",
+    "job_type", "degrees", "experience", "salary_fuzzy", "time_range",
 }
 
 START_PARAM_DEFAULTS = {
@@ -359,6 +359,8 @@ START_PARAM_DEFAULTS = {
     "degrees": [],
     "experience": [],
     "salary_fuzzy": False,
+    # 发布时间范围（小红书「筛选 → 发布时间」）：默认当天=一天内
+    "time_range": "day",
 }
 
 

@@ -67,9 +67,18 @@ class TestPlatformCatalog(unittest.TestCase):
         """能力声明必须随平台下发，前端靠它决定显示哪些筛选框。"""
         result = server_app.api_platforms()
         caps = {"supports_city", "supports_salary", "supports_job_nature",
-                "supports_degree", "supports_experience", "requires_keyword_search"}
+                "supports_degree", "supports_experience", "requires_keyword_search",
+                "supports_time_range"}
         for p in result["platforms"]:
             self.assertTrue(caps <= set(p), f"{p['name']} 缺能力字段")
+
+    def test_time_range_only_for_xhs(self):
+        """发布时间筛选（小红书「筛选 → 发布时间」）只在小红书声明。"""
+        result = server_app.api_platforms()
+        xhs = next(p for p in result["platforms"] if p["name"] == "xhs")
+        boss = next(p for p in result["platforms"] if p["name"] == "boss")
+        self.assertTrue(xhs["supports_time_range"])
+        self.assertFalse(boss["supports_time_range"])
 
     def test_xhs_declares_no_structured_filters(self):
         """小红书只有关键词检索：城市/薪资/工作性质/学历/经验都不该出现在界面上。"""

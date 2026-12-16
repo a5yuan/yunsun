@@ -121,6 +121,7 @@ src.collector → server.tracer（仅函数内延迟 import）
 - **note id 兼作 encrypt_job_id**：小红书没有 BOSS 那种会话内 `securityId` 与持久化 id 的分层，note id 页面内稳定，`security_id` 与 `encrypt_job_id` 都填它，`/api/focus` 靠它走 click 分支。
 - **薪资固定「面议」**：笔记没有薪资字段；但 `collector.py` 的熔断分支把空薪资 / `****` 当成登录失效并停止采集。引擎不改，也不编造数字，所以列表卡片与详情统一用 `"面议"` 表示未标注。
 - **在线状态不支持**：`probe_online` 恒返回 `{"ok": false, "reason": "unsupported: note_has_no_online_state"}`，引擎按 unknown 放行。
+- **发布时间筛选（`time_range`）**：小红书搜索页的「筛选 → 发布时间」只有 不限 / 一天内 / 一周内 / 半年内 四档，且不是 URL 参数，只能在结果页的 `.filter-panel` 里点（`.filters` 组名是「发布时间」，选项是 `.tags`，选中态带 `active`）。`time_range` 取 `day`（默认=当天）/ `week` / `half_year` / `all`；`XhsAdapter.apply_search_filters` 用 `src/js/xhs_filter.js` 一步一调用（`stage=opened` 等面板渲染 → `stage=picked` 点选项并收起）——**不要在 JS 里用 setTimeout 轮询**：后台标签页的 setTimeout 被节流到 1s/次，会拖过 CDP 超时。点完列表是原地替换（不清空），要等首尾 id 变化。`collector._apply_search_filters` 在结果页就绪后调用一次，并在 `adapter.reload()` 之后重新调用（reload 会把筛选重置回「不限」）。
 - **未验证：详情浮层与连续采集**：侦察只覆盖单篇笔记的打开与读取，没有记录读完一篇后如何关闭浮层。适配器当前不主动关闭；如果真机连采时第二张卡片因浮层遮挡返回 `click_not_effective`，需要在 `read_detail` 后补一次关闭动作。首轮真机验证时确认。
 
 ## 测试方式

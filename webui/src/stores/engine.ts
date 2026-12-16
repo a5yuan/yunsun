@@ -217,6 +217,8 @@ const DEFAULT_PARAMS: StartParams = {
   degrees: [],
   experience: [],
   salary_fuzzy: false,
+  // 小红书「发布时间」筛选：默认当天（一天内），可改成一周内 / 半年内 / 不限
+  time_range: "day",
 };
 
 function defaultParams(site: string): StartParams {
