@@ -43,6 +43,12 @@ P5 起多了一层 HTTP：`server/app.py` 的 `/api/email/*` 负责把采集岗�
 
 ## 发送之后：状态回写与回复记录
 
+- **发送成功后 IMAP APPEND 一份到「已发送」**。SMTP 发信不会在 QQ 邮箱网页版
+  「已发送」里留副本（2026-12-16 实测：12-09 的 7 封都发出去了、收件人还回了信，
+  但「已发送」只有 4 封旧邮件）。`sender._save_to_sent` 用 `imaplib` 登录
+  （`providers.preset_for(user).imap_host`，993 SSL）→ 找 `\Sent` 特殊用途或
+  「Sent Messages」等常见名 → `APPEND` 刚发出的原始报文（`\Seen`）。**失败只记
+  tracer，不影响发送结果**；域名认不出就跳过。
 - **发送成功自动标「已投」**。批量里每封 `ok` 之后写 `tracking.json`，
   人不用再去复核页按 A。失败不标，只留发送记录。
 - **人自己写的备注不被覆盖**。状态回写和回复记录都只在 note 为空时填摘要。
@@ -65,7 +71,7 @@ python -m src.email replies            # 列出已记录的回复
 
 ```
 src/email/__main__.py  →  src/email/guard.py, src/email/sender.py, src/config.py
-src/email/sender.py    →  src/config.py（load_email_config / output_base_dir）, 标准库 smtplib
+src/email/sender.py    →  src/config.py（load_email_config / output_base_dir）, 标准库 smtplib/imaplib
 src/email/guard.py     →  只依赖标准库（datetime），不做 I/O
 src/config.py          →  src/email/guard.py（默认值）, src/utils/secrets_store.py
 src/utils/secrets_store.py →  只依赖标准库

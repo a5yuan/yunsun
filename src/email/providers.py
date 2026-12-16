@@ -18,6 +18,8 @@ class SmtpPreset:
     # 界面上教用户拿授权码的步骤；没有就只给一个通用链接
     help_text: str = ""
     help_url: str = ""
+    # IMAP 主机：发完信后 APPEND 一份到「已发送」用（SMTP 发信不会自动留副本）
+    imap_host: str = ""
 
 
 # 端口决定连接方式，不是偏好：465 是隐式 TLS，587 是显式 STARTTLS。
@@ -26,40 +28,50 @@ _PRESETS: dict[str, SmtpPreset] = {
     "qq.com": SmtpPreset(
         "smtp.qq.com", 465, True,
         "QQ 邮箱：设置 → 账户 → 开启「POP3/SMTP 服务」→ 生成授权码",
-        "https://service.mail.qq.com/detail/0/75"),
+        "https://service.mail.qq.com/detail/0/75", imap_host="imap.qq.com"),
     "foxmail.com": SmtpPreset(
         "smtp.qq.com", 465, True,
         "Foxmail 邮箱走腾讯的服务器，授权码在 QQ 邮箱设置里生成",
-        "https://service.mail.qq.com/detail/0/75"),
+        "https://service.mail.qq.com/detail/0/75", imap_host="imap.qq.com"),
     "163.com": SmtpPreset(
         "smtp.163.com", 465, True,
         "163 邮箱：设置 → POP3/SMTP/IMAP → 开启服务 → 设置客户端授权密码",
-        "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2"),
+        "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2",
+        imap_host="imap.163.com"),
     "126.com": SmtpPreset(
         "smtp.126.com", 465, True,
         "126 邮箱：设置 → POP3/SMTP/IMAP → 开启服务 → 设置客户端授权密码",
-        "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2"),
+        "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2",
+        imap_host="imap.126.com"),
     "yeah.net": SmtpPreset(
         "smtp.yeah.net", 465, True,
-        "yeah.net 邮箱：设置 → POP3/SMTP/IMAP → 开启服务 → 设置客户端授权密码"),
+        "yeah.net 邮箱：设置 → POP3/SMTP/IMAP → 开启服务 → 设置客户端授权密码",
+        imap_host="imap.yeah.net"),
     "sina.com": SmtpPreset("smtp.sina.com", 465, True,
-                           "新浪邮箱：设置 → 客户端设置 → 开启 SMTP 服务"),
+                           "新浪邮箱：设置 → 客户端设置 → 开启 SMTP 服务",
+                           imap_host="imap.sina.com"),
     "139.com": SmtpPreset("smtp.139.com", 465, True,
-                          "139 邮箱：设置 → 账户 → 开启 SMTP 服务"),
+                          "139 邮箱：设置 → 账户 → 开启 SMTP 服务",
+                          imap_host="imap.139.com"),
     "aliyun.com": SmtpPreset("smtp.aliyun.com", 465, True,
-                             "阿里邮箱：设置 → 账户 → 开启 SMTP 服务"),
+                             "阿里邮箱：设置 → 账户 → 开启 SMTP 服务",
+                             imap_host="imap.aliyun.com"),
     "gmail.com": SmtpPreset(
         "smtp.gmail.com", 587, False,
         "Gmail：开启两步验证 → 生成「应用专用密码」（普通密码不行）",
-        "https://support.google.com/accounts/answer/185833"),
+        "https://support.google.com/accounts/answer/185833",
+        imap_host="imap.gmail.com"),
     "outlook.com": SmtpPreset("smtp.office365.com", 587, False,
                               "Outlook：设置 → 邮件 → 同步电子邮件 → 开启 SMTP",
                               "https://support.microsoft.com/zh-cn/office/"
-                              "c82f72d2-97cf-4fa7-8c9a-66e9e2c14e2e"),
+                              "c82f72d2-97cf-4fa7-8c9a-66e9e2c14e2e",
+                              imap_host="outlook.office365.com"),
     "hotmail.com": SmtpPreset("smtp.office365.com", 587, False,
-                              "Hotmail 走微软的服务器，与 Outlook 相同"),
+                              "Hotmail 走微软的服务器，与 Outlook 相同",
+                              imap_host="outlook.office365.com"),
     "live.com": SmtpPreset("smtp.office365.com", 587, False,
-                           "Live 邮箱走微软的服务器，与 Outlook 相同"),
+                           "Live 邮箱走微软的服务器，与 Outlook 相同",
+                           imap_host="outlook.office365.com"),
 }
 
 # 认不出域名时给一个通用入口，而不是让用户去搜

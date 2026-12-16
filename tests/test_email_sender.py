@@ -336,5 +336,100 @@ class TestSentLogPath(unittest.TestCase):
                              os.path.join("D:/out", "email_sent.jsonl"))
 
 
+class _FakeIMAP:
+    """假 IMAP：记录 login/list/append/logout，不连网。"""
+
+    instances: list["_FakeIMAP"] = []
+
+    def __init__(self, host, port, timeout=None, ssl_context=None):
+        self.host = host
+        self.port = port
+        self.logged_in = None
+        self.appended = None
+        self.logged_out = False
+        _FakeIMAP.instances.append(self)
+
+    def login(self, user, password):
+        self.logged_in = (user, password)
+
+    def list(self):
+        return "OK", [b'(\\HasNoChildren) "/" "Sent Messages"']
+
+    def append(self, folder, flags, date_time, message):
+        self.appended = (folder, flags, date_time, message)
+        return "OK", [b"1"]
+
+    def logout(self):
+        self.logged_out = True
+
+
+class TestSaveToSent(SenderCase):
+    """SMTP 发信不会在 QQ 邮箱「已发送」留副本，发送成功后要 IMAP APPEND 一份。"""
+
+    def setUp(self):
+        super().setUp()
+        _FakeIMAP.instances = []
+
+    def _patch_imap(self, cls=_FakeIMAP):
+        patcher = mock.patch.object(sender.imaplib, "IMAP4_SSL", cls)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_success_appends_copy_to_sent(self):
+        self._patch_smtp()
+        self._patch_imap()
+        cfg = dict(CFG, user="me@qq.com")
+        result = sender.send_mail(_draft(), cfg)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["saved_to_sent"])
+        imap = _FakeIMAP.instances[0]
+        self.assertEqual(imap.host, "imap.qq.com")
+        self.assertEqual(imap.port, 993)
+        self.assertEqual(imap.logged_in, ("me@qq.com", "授权码"))
+        self.assertTrue(imap.logged_out)
+        folder, flags, _date, raw = imap.appended
+        self.assertEqual(folder, '"Sent Messages"')
+        self.assertIn("\\Seen", flags)
+        self.assertIn(b"To: hr@example.com", raw)
+        self.assertIn(b"Subject: ", raw)
+
+    def test_imap_failure_does_not_fail_send(self):
+        class _BadIMAP(_FakeIMAP):
+            def login(self, user, password):
+                raise OSError("imap down")
+
+        self._patch_smtp()
+        self._patch_imap(_BadIMAP)
+        result = sender.send_mail(_draft(), dict(CFG, user="me@qq.com"))
+        self.assertTrue(result["ok"], "存副本失败不能影响发送结果")
+        self.assertFalse(result["saved_to_sent"])
+
+    def test_unknown_domain_skips_imap(self):
+        self._patch_smtp()
+        self._patch_imap()
+        result = sender.send_mail(_draft(), CFG)  # me@example.com 不在预设里
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["saved_to_sent"])
+        self.assertEqual(_FakeIMAP.instances, [])
+
+    def test_sent_folder_prefers_special_use_flag(self):
+        class _FlagIMAP(_FakeIMAP):
+            def list(self):
+                return "OK", [b'(\\HasNoChildren) "/" "Archive"',
+                              b'(\\HasNoChildren \\Sent) "/" "Outbox"']
+
+        conn = _FlagIMAP("imap.qq.com", 993)
+        self.assertEqual(sender._sent_folder_name(conn), "Outbox")
+
+    def test_sent_folder_falls_back_to_known_name(self):
+        class _NameIMAP(_FakeIMAP):
+            def list(self):
+                return "OK", [b'(\\HasNoChildren) "/" "INBOX"',
+                              '(\\HasNoChildren) "/" "已发送"'.encode("utf-8")]
+
+        conn = _NameIMAP("imap.qq.com", 993)
+        self.assertEqual(sender._sent_folder_name(conn), "已发送")
+
+
 if __name__ == "__main__":
     unittest.main()

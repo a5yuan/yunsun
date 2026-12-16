@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - 修复找新岗位手填经验、学历时的请求格式；解析可选，来源默认跟随当前平台。区分历史文件与本次检索，需手动时可带入操作页确认关键词搜索。
+- 修复「已投」但 QQ 邮箱「已发送」查不到记录：SMTP 发信不会自动在邮箱里留副本。发送成功后用 IMAP APPEND 把同一封邮件存进「已发送」（失败不影响发送结果）。
 
 ## [0.4.0] - 2026-12-11
 

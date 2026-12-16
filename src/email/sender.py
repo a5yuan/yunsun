@@ -9,6 +9,7 @@
 本模块只做发送，不做闸门判断（``guard.check_send`` 由调用方先跑）。
 """
 
+import imaplib
 import json
 import os
 import smtplib
@@ -262,6 +263,81 @@ def check_connection(cfg: dict, timeout: float = 15) -> dict:
             pass
 
 
+_SENT_FOLDER_NAMES = ("sent messages", "sent", "sent items", "已发送")
+
+
+def _sent_folder_name(conn) -> str:
+    """在 IMAP LIST 结果里找「已发送」文件夹：优先 special-use \\Sent，其次按名字。"""
+    try:
+        typ, data = conn.list()
+    except Exception:  # noqa: BLE001 - 找文件夹失败按没有处理
+        return ""
+    if typ != "OK" or not data:
+        return ""
+    names: list[str] = []
+    for raw in data:
+        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        # 形如: (\HasNoChildren) "/" "Sent Messages"
+        name = ""
+        if '"' in line:
+            parts = line.rsplit('"', 2)
+            name = parts[1] if len(parts) >= 2 else ""
+        if "\\Sent" in line and name:
+            return name
+        if name:
+            names.append(name)
+    for name in names:
+        if name.strip().lower() in _SENT_FOLDER_NAMES:
+            return name
+    return ""
+
+
+def _save_to_sent(msg, cfg: dict, timeout: float = 20) -> bool:
+    """把刚发出的邮件 APPEND 一份到邮箱「已发送」文件夹。
+
+    SMTP 发信不会在 QQ 邮箱网页版「已发送」里留副本（2026-12-16 实测：7 封都
+    发出去了、收件人还回了信，但「已发送」只有 4 封旧邮件）。不存的话用户去
+    邮箱里查不到发送记录，会以为没投出去。失败只记 tracer，不影响发送结果。
+    """
+    user = str(cfg.get("user") or "").strip()
+    password = str(cfg.get("password") or "")
+    if not user or not password:
+        return False
+    try:
+        from src.email.providers import preset_for
+        preset = preset_for(user)
+        host = preset.imap_host if preset else ""
+    except Exception:  # noqa: BLE001
+        host = ""
+    if not host:
+        return False
+    conn = None
+    try:
+        conn = imaplib.IMAP4_SSL(host, 993, ssl_context=ssl.create_default_context(),
+                                 timeout=timeout)
+        conn.login(user, password)
+        folder = _sent_folder_name(conn)
+        if not folder:
+            _log("_save_to_sent", "找不到已发送文件夹", {"host": host})
+            return False
+        raw = msg.as_bytes() if hasattr(msg, "as_bytes") else bytes(msg)
+        typ, _ = conn.append('"%s"' % folder, "\\Seen",
+                             imaplib.Time2Internaldate(time.time()), raw)
+        if typ != "OK":
+            _log("_save_to_sent", "APPEND 未成功", {"host": host, "folder": folder})
+            return False
+        return True
+    except Exception as exc:  # noqa: BLE001 - 存副本失败不影响发送结果
+        _log("_save_to_sent", "已发送副本保存失败", {"host": host, "exc": str(exc)})
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.logout()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def send_mail(draft: dict, cfg: dict, timeout: float = 30) -> dict:
     """发一封邮件。**失败不自动重试**（ADR-0009 第 3 节）。
 
@@ -292,8 +368,11 @@ def send_mail(draft: dict, cfg: dict, timeout: float = 30) -> dict:
             return _fail("recipient_refused", "recipient",
                          "收件人被服务器拒收，这封信没有发出去",
                          json.dumps(refused, ensure_ascii=False, default=str))
+        # 已发出去了：再补一份到「已发送」文件夹（失败不影响发送结果）
+        saved = _save_to_sent(msg, cfg)
         return {"ok": True, "message_id": message_id,
-                "elapsed": round(time.monotonic() - started, 2)}
+                "elapsed": round(time.monotonic() - started, 2),
+                "saved_to_sent": saved}
     except smtplib.SMTPAuthenticationError as exc:
         return _fail("auth_failed", "credential",
                      "SMTP 登录失败：授权码无效或邮箱没有开启 SMTP 服务", str(exc))
