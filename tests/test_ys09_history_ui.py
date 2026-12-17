@@ -14,7 +14,9 @@ Playwright 加载后把 `reviewApi` / `historyApi` / `emailApi` 换成**桩**：
 - 切换失败保留候选区，并给出错误码与下一步（SOURCE_CHANGED → 重新检查；
   DIFF_BLOCKED → 展示差异）；
 - 候选区写入期间旧记录只读：状态保存一个请求都不发；
-- 迟到的旧回包（换平台后才回来的 inspect）直接丢弃，不覆盖当前视图。
+- 迟到的旧回包（换平台后才回来的 inspect）直接丢弃，不覆盖当前视图；
+- 面板挂载后会静默调一次只读 inspect（ADR-0024）：复核页只在有可迁移旧数据
+  （`jobs > 0` 且写入方不是 sqlite）时显示这块，所以桩的 inspect 队列要给它留一格。
 """
 import json
 import os
@@ -48,6 +50,7 @@ import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import { useEngine } from '@/stores/engine';
 import ReviewPage from '@/pages/ReviewPage.vue';
+import HistoryMigrationPanel from '@/components/HistoryMigrationPanel.vue';
 import '@/ui/tokens/glass.css';
 import '@/style.css';
 export { api, historyApi, emailApi } from '@/api';
@@ -56,6 +59,9 @@ const pinia = createPinia();
 const app = createApp(ReviewPage).use(pinia);
 export const engine = useEngine();
 export const mount = () => app.mount('#app');
+// 设置页「数据迁移」分组里的形态：常驻展开，不折叠（ADR-0024）
+export const mountPanel = () =>
+  createApp(HistoryMigrationPanel, { collapsible: false }).use(pinia).mount('#app');
 """
 
 
@@ -125,7 +131,9 @@ INIT = """
   window.routeState = init.route == null
     ? { platform: 'boss', writer: 'legacy', batch_id: '', activated_at: 0 }
     : init.route;  // 后端侧写入方状态：rollback 之后就真的是 legacy
-  window.inspectQueue = init.inspects || [];
+  // 挂载时先来一次静默探测（判断有没有可迁移旧数据，ADR-0024），单独排在队首
+  window.inspectQueue = (init.avail ? [{ payload: { ok: true, report: init.avail } }] : [])
+    .concat(init.inspects || []);
   // 桩之前留一份真实 api 层，用来断言「接口未落地」的降级
   window.realHistoryApi = { ...historyApi };
 
@@ -173,14 +181,20 @@ INIT = """
     return { ok: true, route: { ...window.routeState, platform } };
   };
 
-  ys09.mount();
+  if (init.panel) ys09.mountPanel(); else ys09.mount();
 }
 """
 
 
 @contextmanager
-def page_with_history(bundle_, inspects=None, stage=None, activate=None, route=None, jobs=None):
-    """一个干净页面：真实组件 + 桩接口；`calls` 记录每一种请求发了几次。"""
+def page_with_history(bundle_, inspects=None, stage=None, activate=None, route=None, jobs=None,
+                      avail=None, panel=False):
+    """一个干净页面：真实组件 + 桩接口；`calls` 记录每一种请求发了几次。
+
+    `avail` 是挂载时那次静默探测（`GET /api/history/inspect`，只读）的回包：
+    复核页只在 `report.jobs > 0 && writer != sqlite` 时显示历史迁移面板（ADR-0024）。
+    `panel=True` 直接挂 `HistoryMigrationPanel`（设置页「数据迁移」的形态）。
+    """
     browser, payload = bundle_
     with browser.new_context(viewport={'width': 1180, 'height': 900}) as context:
         page = context.new_page()
@@ -190,7 +204,9 @@ def page_with_history(bundle_, inspects=None, stage=None, activate=None, route=N
         page.evaluate(INIT, {
             'jobs': JOBS if jobs is None else jobs,
             'inspects': inspects if inspects is not None else [{'payload': {'ok': True, 'report': report()}}],
+            'avail': report() if avail is None else avail,
             'stage': stage, 'activate': activate, 'route': route,
+            'panel': panel,
         })
         page.wait_for_timeout(120)
         yield page
@@ -411,7 +427,9 @@ class TestYS09HistoryPanel(unittest.TestCase):
                                'source': 1, 'target': 0}])
         with page_with_history(
             self.bundle,
-            inspects=[{'hold': True, 'payload': {'ok': True, 'report': stale}}],
+            inspects=[{'hold': True, 'payload': {'ok': True, 'report': stale}},
+                      # 换平台后组件会重新探测一次「有没有可迁移数据」（ADR-0024）
+                      {'payload': {'ok': True, 'report': report()}}],
         ) as page:
             open_panel(page)
             page.get_by_role('button', name='检查历史').click()
@@ -427,14 +445,37 @@ class TestYS09HistoryPanel(unittest.TestCase):
             self.assertNotIn('x1', panel)
             self.assertIn('正在使用原记录', page.inner_text('[data-testid=history-summary]'))
 
+    # ── 复核页只在有可迁移旧数据时才显示这块（ADR-0024）─────────────────
+    def test_review_page_hides_panel_when_nothing_to_migrate(self):
+        """没有旧数据（jobs=0）或已经切到 sqlite 时，复核页整块不显示。"""
+        for avail in (report(jobs=0, files=[], platforms=[]),
+                      report(writer='sqlite', can_switch=True)):
+            with self.subTest(avail=avail['writer']):
+                with page_with_history(self.bundle, avail=avail) as page:
+                    self.assertFalse(
+                        page.locator('[data-testid=history-panel]').is_visible(),
+                        '没有可迁移数据时复核页不该显示历史迁移面板')
+                    # 但设置页「数据迁移」分组里它常驻（collapsible=false）
+                    self.assertNotIn('历史记录迁移', page.inner_text('body'))
+
+    def test_settings_form_keeps_panel_always_open(self):
+        """设置页形态：不折叠、没有折叠头，直接展开主体。"""
+        with page_with_history(self.bundle, panel=True) as page:
+            self.assertTrue(page.locator('[data-testid=history-panel]').is_visible())
+            self.assertEqual(page.get_by_role('button', name='历史记录迁移').count(), 0)
+            self.assertEqual(page.get_by_role('button', name='检查历史').count(), 1)
+            self.assertIn('正在使用原记录', page.inner_text('[data-testid=history-summary]'))
+
     # ── 回退：SQLite 就地回退到 legacy ──────────────────────────────────
     def test_rollback_from_sqlite_returns_to_legacy(self):
+        # 已经切到 sqlite 时复核页不再显示这块（ADR-0024），回退入口在设置页
         with page_with_history(
             self.bundle,
+            panel=True,
+            avail=report(writer='sqlite', can_switch=True),
             route={'platform': 'boss', 'writer': 'sqlite',
                    'batch_id': 'b17', 'activated_at': 1800000100},
         ) as page:
-            open_panel(page)
             self.assertIn('正在使用 SQLite 记录', page.inner_text('[data-testid=history-summary]'))
             page.locator('[data-testid=history-rollback]').click()
             dialog = page.locator('[role=dialog]')

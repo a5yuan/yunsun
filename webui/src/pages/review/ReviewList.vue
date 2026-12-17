@@ -18,9 +18,26 @@ const props = defineProps<{
   tracking: Record<string, TrackingRecord>;
   aiItems: Record<string, AiPlanItem>;
   emptyText: string;
+  /** 只有邮件通道（小红书）才显示勾选框：勾了才会进「发送所选邮件」（ADR-0024） */
+  selectable?: boolean;
+  /** 已勾选的岗位主键（keyOf） */
+  checked?: string[];
 }>();
 
-defineEmits<{ (e: "select", index: number): void }>();
+const emit = defineEmits<{
+  (e: "select", index: number): void;
+  (e: "toggle-check", key: string): void;
+}>();
+
+function isChecked(job: ReviewJob): boolean {
+  const key = keyOf(job);
+  return !!key && (props.checked || []).includes(key);
+}
+
+function onToggleCheck(job: ReviewJob) {
+  const key = keyOf(job);
+  if (key) emit("toggle-check", key);
+}
 
 const rootEl = ref<HTMLElement | null>(null);
 
@@ -50,33 +67,50 @@ watch(
       :class="{ sel: i === selectedIndex }"
       @click="$emit('select', i)"
     >
-      <div class="r1">
-        <span class="t">{{ j.title || "(无标题)" }}</span>
-        <span class="sal">{{ j.salary || "" }}</span>
-      </div>
-      <div class="r2">
-        <span class="badge" :class="'b-' + statusOf(j, tracking)">
-          {{ STATUS_LABEL[statusOf(j, tracking)] || statusOf(j, tracking) }}
+      <!-- 行本身是 <button>，勾选框只能是 span[role=checkbox]（不能嵌套 button） -->
+      <span
+        v-if="selectable"
+        role="checkbox"
+        :aria-checked="isChecked(j) ? 'true' : 'false'"
+        :aria-label="'勾选 ' + (j.title || '(无标题)')"
+        :title="isChecked(j) ? '取消勾选（不会发送）' : '勾选后才会进「发送所选邮件」'"
+        class="job-check"
+        data-testid="job-check"
+        tabindex="-1"
+        @click.stop="onToggleCheck(j)"
+        @keydown.space.prevent.stop="onToggleCheck(j)"
+        @keydown.enter.prevent.stop="onToggleCheck(j)"
+      >{{ isChecked(j) ? "✓" : "" }}</span>
+
+      <span class="item-body">
+        <span class="r1">
+          <span class="t">{{ j.title || "(无标题)" }}</span>
+          <span class="sal">{{ j.salary || "" }}</span>
         </span>
-        <span
-          v-if="contactBadge(j)"
-          class="badge"
-          :class="contactBadge(j)!.cls"
-          :title="contactBadge(j)!.title"
-        >{{ contactBadge(j)!.label }}</span>
-        <span
-          v-if="replyBadge(j, tracking)"
-          class="badge"
-          :class="replyBadge(j, tracking)!.cls"
-          :title="replyBadge(j, tracking)!.title"
-        >{{ replyBadge(j, tracking)!.label }}</span>
-        <span>{{ j.company || "" }}</span>
-        <span v-if="j.location">· {{ j.location }}</span>
-        <span v-if="!keyOf(j)" class="no-id">无ID</span>
-        <span v-if="aiItems[keyOf(j)]" class="ai-mini">
-          AI {{ aiItems[keyOf(j)].score }}
+        <span class="r2">
+          <span class="badge" :class="'b-' + statusOf(j, tracking)">
+            {{ STATUS_LABEL[statusOf(j, tracking)] || statusOf(j, tracking) }}
+          </span>
+          <span
+            v-if="contactBadge(j)"
+            class="badge"
+            :class="contactBadge(j)!.cls"
+            :title="contactBadge(j)!.title"
+          >{{ contactBadge(j)!.label }}</span>
+          <span
+            v-if="replyBadge(j, tracking)"
+            class="badge"
+            :class="replyBadge(j, tracking)!.cls"
+            :title="replyBadge(j, tracking)!.title"
+          >{{ replyBadge(j, tracking)!.label }}</span>
+          <span>{{ j.company || "" }}</span>
+          <span v-if="j.location">· {{ j.location }}</span>
+          <span v-if="!keyOf(j)" class="no-id">无ID</span>
+          <span v-if="aiItems[keyOf(j)]" class="ai-mini">
+            AI {{ aiItems[keyOf(j)].score }}
+          </span>
         </span>
-      </div>
+      </span>
     </button>
   </div>
 </template>
@@ -90,7 +124,9 @@ watch(
   line-height: 1.7;
 }
 .item {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
   text-align: left;
   padding: 10px 14px;
@@ -107,6 +143,31 @@ watch(
 .item.sel {
   background: var(--glass-bg-active);
   border-left-color: var(--accent);
+}
+.job-check {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--glass-border-hover);
+  border-radius: 3px;
+  background: var(--glass-bg);
+  color: var(--accent-fg);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+}
+.job-check[aria-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.item-body {
+  display: block;
+  flex: 1;
+  min-width: 0;
 }
 .r1 {
   display: flex;

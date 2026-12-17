@@ -5,7 +5,7 @@
 1. `TestApprovalsUi`：真跑 `ReviewPage.vue`（vite lib build + Playwright），
    `approvalApi` / `controlApi` / `reviewApi` / `emailApi` 全部是**桩**。
    断言的是界面行为，不代表真接口已联调：
-   - 空态「没有需要确认的操作」；
+   - 空态：没有待确认项且未暂停时整块面板不渲染（ADR-0024）；
    - 按目标（task_id）分组，平台账号 / 岗位 / 动作影响 / 过期时间逐项显示；
    - 信息不全（缺收件人 / 正文 / 附件清单）时确认**禁用**，点也点不动；
    - 主按钮写「确认发送这封邮件」，不默认选中；批准中禁用重复点击；
@@ -142,6 +142,7 @@ INIT = """
 
   window.records = (init.records || []).slice();
   window.paused = !!init.paused;
+  window.listFails = !!init.listFails;
   window.calls = { list: 0, decide: [], pauseAll: 0, resumeAll: 0, get: 0, focus: [], send: 0 };
   window.decideHold = !!init.decideHold;
   window.releaseDecide = null;
@@ -168,7 +169,13 @@ INIT = """
     calls.resumeAll++; window.paused = false; return { ok: true, paused: false };
   };
 
-  approvalApi.list = async () => { calls.list++; return { ok: true, approvals: window.records }; };
+  approvalApi.list = async () => {
+    calls.list++;
+    if (window.listFails) {
+      return { ok: false, code: 'HTTP_404', detail: 'Not Found', status: 404 };
+    }
+    return { ok: true, approvals: window.records };
+  };
   approvalApi.decide = async (id, decision, draftRev) => {
     calls.decide.push([id, decision, draftRev]);
     if (window.decideHold) {
@@ -189,7 +196,8 @@ INIT = """
 
 @contextmanager
 def page_with_approvals(bundle_, records=None, jobs=None, paused=False,
-                        decide_hold=False, decide_replies=None, platform='boss'):
+                        decide_hold=False, decide_replies=None, platform='boss',
+                        list_fails=False):
     """一个干净页面：真实组件 + 桩接口；`calls` 记录每一种请求发了几次。"""
     browser, payload = bundle_
     with browser.new_context(viewport={'width': 1180, 'height': 940}) as context:
@@ -204,6 +212,7 @@ def page_with_approvals(bundle_, records=None, jobs=None, paused=False,
             'decideHold': decide_hold,
             'decideReplies': decide_replies,
             'platform': platform,
+            'listFails': list_fails,
         })
         page.wait_for_timeout(150)
         yield page
@@ -227,11 +236,20 @@ class TestApprovalsUi(unittest.TestCase):
         cls.bundle = stack.enter_context(bundle(Path(root)))
 
     # ── 空态 / 分组 / 明细 ──────────────────────────────────────────────
-    def test_empty_state_says_nothing_to_confirm(self):
+    def test_empty_state_hides_the_whole_panel(self):
+        """ADR-0024：没有待确认项、也没暂停时，整块面板不渲染（不再留一行空态占地方）。"""
         with page_with_approvals(self.bundle) as page:
+            self.assertEqual(page.locator('[data-testid=approvals-panel]').count(), 0)
+            self.assertEqual(page.get_by_test_id('approvals-empty').count(), 0)
+            self.assertEqual(page.get_by_test_id('approval-approve-a1').count(), 0)
+
+    def test_paused_without_pending_still_shows_the_panel(self):
+        """暂停中要照常显示：暂停状态和「恢复派发」不能被藏起来。"""
+        with page_with_approvals(self.bundle, paused=True) as page:
+            self.assertEqual(page.locator('[data-testid=approvals-panel]').count(), 1)
+            self.assertEqual(page.inner_text('[data-testid=control-state]'), '已全部暂停')
             self.assertEqual(
                 page.inner_text('[data-testid=approvals-empty]'), '没有需要确认的操作')
-            self.assertEqual(page.get_by_test_id('approval-approve-a1').count(), 0)
 
     def test_groups_by_target_and_shows_mail_detail(self):
         records = [
@@ -297,7 +315,9 @@ class TestApprovalsUi(unittest.TestCase):
 
     # ── 批准：一次请求、按钮锁定、成功文案不夸张 ────────────────────────
     def test_approve_sends_one_request_and_waits_for_receipt(self):
-        with page_with_approvals(self.bundle, records=[approval()]) as page:
+        # 留一条待确认的：面板在「没有待确认项且未暂停」时会整块隐藏（ADR-0024），
+        # 这里要看的是决定后的回执，所以让列表里还剩一件没处理的事。
+        with page_with_approvals(self.bundle, records=[approval(), approval(id='a2')]) as page:
             page.get_by_test_id('approval-approve-a1').click()
             page.wait_for_timeout(200)
             self.assertEqual(calls(page, 'decide'), [['a1', 'approve', 7]])
@@ -323,7 +343,8 @@ class TestApprovalsUi(unittest.TestCase):
 
     # ── 拒绝：二次确认，确认前不发请求 ──────────────────────────────────
     def test_reject_needs_confirmation_then_reports_not_executed(self):
-        with page_with_approvals(self.bundle, records=[approval()]) as page:
+        # 同上：留一条待确认的，面板才不会在拒绝成功后整块消失
+        with page_with_approvals(self.bundle, records=[approval(), approval(id='a2')]) as page:
             page.get_by_test_id('approval-reject-a1').click()
             page.wait_for_timeout(120)
             dialog = page.get_by_test_id('approval-confirm-a1')
@@ -431,17 +452,16 @@ class TestApprovalsUi(unittest.TestCase):
             self.assertEqual(page.get_by_test_id('control-note').count(), 0)
 
     def test_list_failure_surfaces_error_code(self):
-        with page_with_approvals(self.bundle) as page:
-            page.evaluate("""() => {
-              const s = ys12.approvalApi;
-              s.list = async () => ({ ok: false, code: 'HTTP_404',
-                                      detail: 'Not Found', status: 404 });
-            }""")
-            page.get_by_test_id('approvals-refresh').click()
-            page.wait_for_timeout(200)
+        """读列表失败：错误码必须看得见（面板因此才显示出来，ADR-0008 留痕）。"""
+        with page_with_approvals(self.bundle, list_fails=True) as page:
             error = page.inner_text('[data-testid=approvals-error]')
             self.assertIn('HTTP_404', error)
             self.assertIn('刷新', error)
+            # 修好后点「刷新」：错误消失，空态回到「整块面板不渲染」
+            page.evaluate('() => { window.listFails = false; }')
+            page.get_by_test_id('approvals-refresh').click()
+            page.wait_for_timeout(200)
+            self.assertEqual(page.locator('[data-testid=approvals-panel]').count(), 0)
 
     # ── 证据截图（隔离假数据 + 桩接口；组件级，不是真桌面端）────────────
     def test_capture_screenshots_when_requested(self):

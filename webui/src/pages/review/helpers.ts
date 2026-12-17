@@ -140,9 +140,42 @@ export function replyBadge(
   };
 }
 
-/** AI 计划是否还有「待发」的条目（planned 且 dispatch 未 done）。 */
+/**
+ * AI 计划是否还有「待发」的条目（planned 且 dispatch 未 done）。
+ *
+ * 站内沟通通道（BOSS / 智联）的「批量填」仍用它算待填队列；邮件通道
+ * （小红书）**不再**用它自动组待发队列 —— 发不发由操作人在列表里勾（ADR-0024）。
+ */
 export function isPendingDispatch(item?: AiPlanItem): boolean {
   return !!item && item.status === "planned" && item.dispatch !== "done";
+}
+
+/** AI 分：只认数字，其余（缺失 / 非数字 / NaN）一律当「没有分」。 */
+function aiScore(job: ReviewJob, aiItems: Record<string, AiPlanItem>): number {
+  const raw = aiItems[keyOf(job)]?.score as unknown;
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : Number.NaN;
+}
+
+/**
+ * 列表按 AI 分降序（ADR-0024）：没打分的排最后，同分或都没分保持原顺序。
+ *
+ * 带下标显式比较，不依赖引擎 `sort` 的稳定性；输入数组不被改动。
+ */
+export function sortByScoreDesc(
+  jobs: ReviewJob[],
+  aiItems: Record<string, AiPlanItem>,
+): ReviewJob[] {
+  return jobs
+    .map((job, i) => ({ job, i, score: aiScore(job, aiItems) }))
+    .sort((a, b) => {
+      const aNone = Number.isNaN(a.score);
+      const bNone = Number.isNaN(b.score);
+      if (aNone && bNone) return a.i - b.i;
+      if (aNone) return 1;
+      if (bNone) return -1;
+      return b.score - a.score || a.i - b.i;
+    })
+    .map((row) => row.job);
 }
 
 // 闸门拒绝码 → 中文说明：后端回的是 reason 标识符，不能直接甩给用户。

@@ -95,8 +95,10 @@ def ai_after_collect(ctrl, source_path: str | None,
     # 邮件通道（ADR-0009）：发送由人在复核页确认，这里不自动发 —— 但也绝不能
     # 掉进下面那段站内沟通的 dispatch：那是给列表/聊天框平台的，套在笔记上必然
     # 抛异常，于是采集明明成功却挂一条「填充失败」。到此只提示下一步去哪。
+    # ADR-0024：AI 判 planned 只表示「建议投」，复核页不再自动组待发队列，
+    # 要操作人手动勾选后才发。
     if (plan.get("channel") or "").strip() == "email":
-        ctrl.log(f"[AI] 邮件通道：{len(todo)} 条待发送，去复核页确认后一键发送")
+        ctrl.log(f"[AI] 邮件通道：{len(todo)} 条可投，去复核页手动勾选后发送")
         return
 
     ctrl.log(f"[AI] 开始填充 {len(todo)} 条（只填不发）")

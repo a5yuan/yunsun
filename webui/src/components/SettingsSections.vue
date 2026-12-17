@@ -15,6 +15,7 @@
 import { computed, nextTick, ref } from "vue";
 import { GlassSelect, GlassCheckbox, GlassTag } from "@/ui";
 import EmailSettingsPanel from "@/components/EmailSettingsPanel.vue";
+import HistoryMigrationPanel from "@/components/HistoryMigrationPanel.vue";
 import BudgetPanel from "@/components/BudgetPanel.vue";
 import type { SettingsTabKey } from "@/components/settingsTabs";
 import { resumeApi } from "@/api";
@@ -1238,5 +1239,11 @@ async function saveCloseBehavior() {
         提示里只出现运行数与待确认数：不显示联系人、简历和邮件内容。
       </p>
     </div>
+  </section>
+
+  <!-- 数据迁移（ADR-0024）：历史记录迁移面板从复核页搬过来，常驻展开 -->
+  <section v-show="props.tab === 'migration'" data-testid="migration-settings">
+    <h3 class="text-sm font-semibold text-fg mb-2">数据迁移</h3>
+    <HistoryMigrationPanel :collapsible="false" />
   </section>
 </template>

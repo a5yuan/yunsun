@@ -41,6 +41,19 @@ const notice = computed(() => (props.job ? contactNotice(props.job) : null));
 const skills = computed(() => props.job?.skills || []);
 const welfare = computed(() => props.job?.welfare || []);
 
+/** 岗位 ID 提示（ADR-0024）：不再占一块可见区域，收进标题的 tooltip。 */
+const idHint = computed(() => {
+  const job = props.job;
+  if (!job) return "";
+  if (job.encrypt_job_id) return `岗位ID: ${job.encrypt_job_id}`;
+  if (job.security_id) return "仅有会话内 securityId（旧数据），刷新页面后定位会失效";
+  return "这条记录缺少岗位 ID，请重新采集";
+});
+
+/** 邮件通道的说明：长句压成 ⓘ 的 tooltip。 */
+const EMAIL_CHANNEL_HINT =
+  "邮件通道：勾选列表左侧复选框后点「发送所选邮件」批量发送，或点「邮件预览」逐封发送；没有站内沟通这一步";
+
 // 招呼语草稿：切岗位或计划刷新时重填；失焦保存
 const greeting = ref("");
 watch(
@@ -61,7 +74,7 @@ function onGreetingBlur() {
   <div v-if="!job" ref="rootEl" class="empty">选择左侧岗位开始复核</div>
 
   <div v-else ref="rootEl" class="flex min-h-full flex-col">
-    <h2 class="d-title">{{ job.title || "(无标题)" }}</h2>
+    <h2 class="d-title" :title="idHint">{{ job.title || "(无标题)" }}</h2>
     <div class="d-sub">
       <span class="d-sal">{{ job.salary || "" }}</span>
       <span v-if="job.location"> · {{ job.location }}</span>
@@ -123,49 +136,43 @@ function onGreetingBlur() {
     <div class="actions">
       <button
         type="button"
-        class="btn-ghost !py-2 text-xs"
+        class="btn-ghost !py-1.5 text-xs"
         :class="{ 'is-done': status === 'applied' }"
         :disabled="status === 'applied'"
         @click="emit('set-status', 'applied')"
       >已投 <kbd>A</kbd></button>
       <button
         type="button"
-        class="btn-ghost !py-2 text-xs"
+        class="btn-ghost !py-1.5 text-xs"
         @click="emit('set-status', 'shortlisted')"
       >收藏 <kbd>L</kbd></button>
       <button
         type="button"
-        class="btn-ghost !py-2 text-xs"
+        class="btn-ghost !py-1.5 text-xs"
         @click="emit('set-status', 'skipped')"
       >跳过 <kbd>S</kbd></button>
 
       <template v-if="channel !== 'email'">
         <button
           type="button"
-          class="btn-primary !py-2 text-xs"
+          class="btn-primary !py-1.5 text-xs"
           :disabled="!sid"
           @click="emit('focus')"
         >定位并沟通 <kbd>Enter</kbd></button>
         <button
           type="button"
-          class="btn-ghost !py-2 text-xs"
+          class="btn-ghost !py-1.5 text-xs"
           :disabled="!sid"
           @click="emit('greet')"
         >填招呼语 <kbd>G</kbd></button>
       </template>
-      <span v-else class="email-hint">
-        邮件通道：用顶部「邮件预览」确认草稿后发送，没有站内沟通这一步。
-      </span>
-    </div>
-
-    <div class="hint">
-      <template v-if="job.encrypt_job_id">
-        岗位ID: <code>{{ job.encrypt_job_id }}</code>
-      </template>
-      <template v-else-if="job.security_id">
-        仅有会话内 securityId（旧数据），刷新页面后定位会失效
-      </template>
-      <template v-else>这条记录缺少岗位 ID，请重新采集</template>
+      <span
+        v-else
+        class="email-hint"
+        role="note"
+        :title="EMAIL_CHANNEL_HINT"
+        :aria-label="EMAIL_CHANNEL_HINT"
+      >ⓘ</span>
     </div>
   </div>
 </template>
@@ -343,15 +350,10 @@ kbd {
   color: var(--fg-subtle);
 }
 .email-hint {
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1;
   color: var(--fg-subtle);
-}
-.hint {
-  color: var(--fg-subtle);
-  font-size: 12px;
-  margin-top: 4px;
-}
-.hint code {
-  font-family: var(--font-mono, monospace);
+  cursor: help;
+  user-select: none;
 }
 </style>

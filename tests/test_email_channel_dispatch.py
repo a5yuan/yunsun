@@ -67,7 +67,7 @@ class TestAutoFillByChannel(unittest.TestCase):
     def test_email_channel_does_not_touch_chat_dispatch(self):
         dispatch = self._run("email")
         dispatch.assert_not_called()
-        self.assertIn("[AI] 邮件通道：1 条待发送，去复核页确认后一键发送",
+        self.assertIn("[AI] 邮件通道：1 条可投，去复核页手动勾选后发送",
                       self.ctrl.messages())
         self.assertNotIn("error", self.ctrl.levels(), "邮件通道不是错误")
         self.assertIsNone(self.ctrl.failed_stage, "不该留「填充失败」给前端")
