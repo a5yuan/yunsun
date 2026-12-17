@@ -1,7 +1,28 @@
 <script setup lang="ts">
+import { computed, onMounted, watch } from "vue";
 import { useNav, type PageKey } from "@/composables/useNav";
+import { useEngine } from "@/stores/engine";
+import { summarizeNavHints } from "@/utils/platformTabs";
 
 const { activePage, setPage } = useNav();
+const engine = useEngine();
+
+// 任务提示（ADR-0022）：进「任务操作」页 = 看到了当前平台的提示
+watch(activePage, (page) => {
+  if (page === "operation") engine.clearHint(engine.params.site);
+});
+// 全屏退出后导航栏重新挂载时也一样（watch 不会补发当前值）
+onMounted(() => {
+  if (activePage.value === "operation") engine.clearHint(engine.params.site);
+});
+
+const hint = computed(() => {
+  const labels: Record<string, string> = {};
+  for (const platform of Object.keys(engine.navHints)) {
+    labels[platform] = engine.platformLabel(platform);
+  }
+  return summarizeNavHints(engine.navHints, labels);
+});
 
 interface NavItem {
   key: PageKey;
@@ -63,10 +84,15 @@ const items: NavItem[] = [
       :key="it.key"
       type="button"
       class="nav-item"
-      :class="{ 'is-on': activePage === it.key, 'nav-settings': it.key === 'settings' }"
+      :class="{
+        'is-on': activePage === it.key,
+        'nav-settings': it.key === 'settings',
+        'has-hint': it.key === 'operation' && !!hint,
+      }"
+      :data-nav-hint="it.key === 'operation' && hint ? hint.kind : undefined"
       :aria-current="activePage === it.key ? 'page' : undefined"
-      :aria-label="it.label"
-      :title="it.label"
+      :aria-label="it.key === 'operation' && hint ? `${it.label}：${hint.text}` : it.label"
+      :title="it.key === 'operation' && hint ? `${it.label}：${hint.text}` : it.label"
       @click="setPage(it.key)"
     >
       <span class="nav-icon">
@@ -86,6 +112,16 @@ const items: NavItem[] = [
       </span>
       <span class="nav-label">{{ it.label }}</span>
       <span class="nav-short">{{ it.short }}</span>
+      <span
+        v-if="it.key === 'operation' && hint"
+        class="nav-hint"
+        :class="`nav-hint--${hint.kind}`"
+        data-nav-hint-badge
+      >
+        <span class="nav-hint-dot" aria-hidden="true"></span>
+        <span class="nav-hint-text">{{ hint.text }}</span>
+        <span class="nav-hint-count" aria-hidden="true">{{ hint.count }}</span>
+      </span>
     </button>
   </nav>
 </template>
@@ -139,6 +175,44 @@ const items: NavItem[] = [
   display: none;
 }
 
+/* 任务提示（ADR-0022）：有提示时导航项折成两行，提示在标签下面 */
+.nav-item.has-hint {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.nav-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  margin-left: 30px; /* 18 图标 + 12 gap，和文字标签对齐 */
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.nav-hint-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  flex: none;
+}
+.nav-hint-count {
+  display: none;
+}
+.nav-hint--done {
+  color: var(--notify-done);
+}
+.nav-hint--error {
+  color: var(--danger);
+}
+.nav-hint--pending {
+  color: var(--warning);
+}
+
 /* 小窗口保留原来的 60px 宽度；不用悬停也能辨认入口。 */
 @media (max-width: 1151px) {
   .nav-rail {
@@ -154,11 +228,37 @@ const items: NavItem[] = [
     font-size: 12px;
     line-height: 16px;
   }
+  .nav-item.has-hint {
+    flex-wrap: nowrap;
+    padding: 0;
+  }
   .nav-label {
     display: none;
   }
   .nav-short {
     display: block;
+  }
+  /* 窄栏只放圆点 + 数字角标，不挤文字 */
+  .nav-hint {
+    position: absolute;
+    top: 4px;
+    right: 5px;
+    width: auto;
+    margin: 0;
+    gap: 2px;
+    font-size: 10px;
+    line-height: 12px;
+    font-weight: 600;
+  }
+  .nav-hint-dot {
+    width: 5px;
+    height: 5px;
+  }
+  .nav-hint-text {
+    display: none;
+  }
+  .nav-hint-count {
+    display: inline;
   }
 }
 </style>

@@ -4,9 +4,12 @@ import {
   MAX_TABS,
   addOpenPlatform,
   failedStageLabel,
+  navHintKindLabel,
   normalizeFailedStage,
   normalizeOpenPlatforms,
   removeOpenPlatform,
+  shouldReplaceHint,
+  summarizeNavHints,
   tabProgressText,
   tabVisual,
 } from "../../webui/src/utils/platformTabs.ts";
@@ -50,13 +53,13 @@ test("removeOpenPlatform 至少保留一格", () => {
   assert.equal(removeOpenPlatform(open, "zhaopin"), open);
 });
 
-test("tabVisual 四态映射", () => {
+test("tabVisual 五态映射", () => {
   assert.equal(tabVisual(null), "idle");
   assert.equal(tabVisual({ state: "idle" }), "idle");
   assert.equal(tabVisual({ state: "stopped" }), "idle");
   assert.equal(tabVisual({ state: "running" }), "running");
   assert.equal(tabVisual({ state: "paused" }), "running");
-  assert.equal(tabVisual({ state: "waiting" }), "running");
+  assert.equal(tabVisual({ state: "waiting" }), "pending");
   assert.equal(tabVisual({ state: "done" }), "done");
   assert.equal(tabVisual({ state: "error" }), "error");
 });
@@ -68,10 +71,12 @@ test("tabProgressText 跟状态走", () => {
     tabProgressText({ state: "running", progress: { done: 32, total: 50 } }),
     "32/50",
   );
+  // 完成时不再显示 20/20（ADR-0022）
   assert.equal(
     tabProgressText({ state: "done", progress: { done: 20, total: 20 } }),
-    "20/20",
+    "已完成",
   );
+  assert.equal(tabProgressText({ state: "waiting" }), "待确认");
   assert.equal(
     tabProgressText({ state: "running", progress: { done: 0, total: 0 } }),
     "运行中",
@@ -106,4 +111,56 @@ test("failedStage 的文案与收窄", () => {
   assert.equal(normalizeFailedStage("fill"), "fill");
   assert.equal(normalizeFailedStage("unknown"), null);
   assert.equal(normalizeFailedStage(undefined), null);
+});
+
+// ── 任务提示（ADR-0022）────────────────────────────────────────────────
+
+const LABELS = { boss: "BOSS", xhs: "小红书", zhaopin: "智联" };
+
+test("summarizeNavHints：没有提示返回 null", () => {
+  assert.equal(summarizeNavHints({}, LABELS), null);
+  assert.equal(summarizeNavHints({ boss: undefined }, LABELS), null);
+});
+
+test("summarizeNavHints：单平台写平台名 + 状态", () => {
+  assert.deepEqual(summarizeNavHints({ boss: "done" }, LABELS), {
+    kind: "done",
+    text: "BOSS 已完成",
+    count: 1,
+  });
+  assert.equal(summarizeNavHints({ xhs: "error" }, LABELS).text, "小红书 异常");
+  assert.equal(summarizeNavHints({ xhs: "pending" }, LABELS).text, "小红书 待确认");
+  // 没给显示名就退回平台 key
+  assert.equal(summarizeNavHints({ boss: "done" }, {}).text, "boss 已完成");
+});
+
+test("summarizeNavHints：多平台同种 / 混着", () => {
+  assert.deepEqual(
+    summarizeNavHints({ boss: "done", xhs: "done" }, LABELS),
+    { kind: "done", text: "2 个已完成", count: 2 },
+  );
+  // 混着：文字说「待处理」，颜色取最高优先级 异常 > 待确认 > 完成
+  const mixed = summarizeNavHints({ boss: "done", xhs: "error" }, LABELS);
+  assert.equal(mixed.text, "2 个待处理");
+  assert.equal(mixed.kind, "error");
+  assert.equal(mixed.count, 2);
+  assert.equal(
+    summarizeNavHints({ boss: "done", xhs: "pending" }, LABELS).kind,
+    "pending",
+  );
+});
+
+test("shouldReplaceHint：异常不被完成盖掉，其余用新的", () => {
+  assert.equal(shouldReplaceHint(undefined, "done"), true);
+  assert.equal(shouldReplaceHint("pending", "done"), true);
+  assert.equal(shouldReplaceHint("done", "pending"), true);
+  assert.equal(shouldReplaceHint("error", "done"), false);
+  assert.equal(shouldReplaceHint("error", "pending"), false);
+  assert.equal(shouldReplaceHint("done", "error"), true);
+});
+
+test("navHintKindLabel", () => {
+  assert.equal(navHintKindLabel("done"), "已完成");
+  assert.equal(navHintKindLabel("error"), "异常");
+  assert.equal(navHintKindLabel("pending"), "待确认");
 });

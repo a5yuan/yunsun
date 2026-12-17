@@ -10,12 +10,15 @@ import {
 } from "@/api";
 import { tracer } from "@/utils/tracer";
 import { useSound } from "@/composables/useSound";
+import { useNav } from "@/composables/useNav";
 import {
   addOpenPlatform,
   normalizeFailedStage,
   normalizeOpenPlatforms,
   removeOpenPlatform,
+  shouldReplaceHint,
   type FailedStage,
+  type NavHintKind,
 } from "@/utils/platformTabs";
 import {
   loadParamsFor,
@@ -119,6 +122,11 @@ interface State {
   isFullscreen: boolean; // 新增全屏状态
   initialized: boolean;
   // WS 是全局连接，不是任务级状态；对外仍以只读 getter 暴露
+  /**
+   * 任务提示（ADR-0022）：`{平台: 提示种类}`，给左侧导航「任务操作」项用。
+   * 只在内存里，不落 localStorage；「看到」后由 clearHint 清掉。
+   */
+  navHints: Record<string, NavHintKind>;
   _wsConnected: boolean;
   /** 最近一次本地 HTTP 请求在网络层失败了（断网 / 后端没起来）。 */
   _backendDown: boolean;
@@ -174,6 +182,7 @@ let logSeq = 0;
 let readSeq = 0;
 let ws: WebSocket | null = null;
 const sound = useSound();
+const { activePage } = useNav();
 
 // 打开集合 / 上次用的平台：界面偏好，存 localStorage 就够（ADR-0013 待定项）
 const OPEN_PLATFORMS_KEY = "boss-helper:open-platforms";
@@ -281,6 +290,7 @@ export const useEngine = defineStore("engine", {
     citiesRefreshing: false,
     isFullscreen: false,
     initialized: false,
+    navHints: {},
     _wsConnected: false,
     _backendDown: false,
     _startError: "",
@@ -438,6 +448,24 @@ export const useEngine = defineStore("engine", {
       return latestTaskFor(this, platform);
     },
 
+    // ── 任务提示（ADR-0022）────────────────────────────────────────────
+    /**
+     * 登记一条任务提示。用户当时就在操作页看着这个平台 → 不亮（已经看到了）。
+     * 异常不会被后到的完成盖掉。
+     */
+    raiseHint(platform: string, kind: NavHintKind) {
+      if (!platform) return;
+      if (activePage.value === "operation" && this.params.site === platform) return;
+      if (!shouldReplaceHint(this.navHints[platform], kind)) return;
+      this.navHints[platform] = kind;
+    },
+
+    /** 清掉某平台的提示（看到 / 重新启动 / 关标签）。 */
+    clearHint(platform?: string) {
+      if (!platform) return;
+      if (this.navHints[platform]) delete this.navHints[platform];
+    },
+
     /** 把一个平台加进打开集合（已经开着就是 no-op）。 */
     openPlatform(platform: string) {
       if (!platform) return;
@@ -458,6 +486,7 @@ export const useEngine = defineStore("engine", {
       if (next === this.openPlatforms) return;
       this.openPlatforms = next;
       this.persistOpenPlatforms();
+      this.clearHint(platform);
       if (platform !== this.params.site) return;
       const target = next[next.length - 1] || this.platforms[0]?.name || "";
       if (target) this.selectPlatform(target);
@@ -530,6 +559,8 @@ export const useEngine = defineStore("engine", {
       this.params.site = platform;
       this.openPlatform(platform);
       writeStored(LAST_PLATFORM_KEY, platform);
+      // 在操作页切到这一格 = 看到了它的结果（ADR-0022）；在别的页面切标签不算
+      if (activePage.value === "operation") this.clearHint(platform);
 
       const cached = this.paramsByPlatform[platform];
       Object.assign(
@@ -620,6 +651,8 @@ export const useEngine = defineStore("engine", {
       }
       this._startError = "";
       this.openPlatform(platform);
+      // 新一轮任务开始，上一轮的提示作废（ADR-0022）
+      this.clearHint(platform);
       writeStored(LAST_PLATFORM_KEY, platform);
       tracer.startScope("start-collection");
       tracer.log({ layer: "FE-ACTION", fn: "engine:start", msg: "用户点击启动", scope: "start-collection", data: {
@@ -926,6 +959,7 @@ export const useEngine = defineStore("engine", {
             `AI 筛选重试完成，共 ${r.items?.length ?? 0} 条`,
             task.taskId,
           );
+          this.raiseHint(task.platform, "done");
           return;
         }
 
@@ -973,6 +1007,7 @@ export const useEngine = defineStore("engine", {
             task.errorMsg = String(s.error);
             task.failedStage = "fill";
             this.pushLog("error", `填充重试失败: ${s.error}`, taskId);
+            this.raiseHint(task.platform, "error");
             return;
           }
           const okCount = typeof s.ok === "number" ? s.ok : s.done;
@@ -986,6 +1021,7 @@ export const useEngine = defineStore("engine", {
             taskId,
           );
           this.loadResults(task.platform);
+          this.raiseHint(task.platform, s.failed ? "error" : "done");
         } catch (e) {
           this.pushLog("warn", `读取填充进度失败，稍后重试: ${e}`, taskId);
           setTimeout(poll, 3000);
@@ -1064,6 +1100,7 @@ export const useEngine = defineStore("engine", {
             if (ev.state === "done") {
               sound.play("done");
               try { (window as any).pywebview?.api?.flash_taskbar?.(3); } catch { /* 静默 */ }
+              this.raiseHint(task.platform, "done");
             }
           }
           if (ev.state === "error") {
@@ -1086,6 +1123,8 @@ export const useEngine = defineStore("engine", {
             }
             task.errorMsg = String(ev.detail ?? "");
             this.loadResults(task.platform);
+            // 主动停的不算异常，只有真出错才亮红提示
+            if (task.state === "error") this.raiseHint(task.platform, "error");
             sound.play("error");
             try { (window as any).pywebview?.api?.flash_taskbar?.(8); } catch { /* 静默 */ }
           }
@@ -1098,6 +1137,7 @@ export const useEngine = defineStore("engine", {
           task.running = true;
           task.pendingAction = { reason: ev.reason, kind: ev.kind || "confirm" };
           task.state = "waiting";
+          this.raiseHint(task.platform, "pending");
           sound.play("alert");
           try { (window as any).pywebview?.api?.flash_taskbar?.(6); } catch { /* 静默 */ }
           tracer.log({ layer: "FE-ACTION", fn: "engine:handleEvent", msg: "需要用户操作", data: { reason: ev.reason, kind: ev.kind }, scope: this.anyRunning ? "start-collection" : undefined });

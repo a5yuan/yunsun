@@ -15,7 +15,7 @@ const statsCollapsed = useLocalStorage<boolean>(
 
 const stats = computed(() => engine.progress.stats || {});
 
-/** 状态点：运行中蓝呼吸 / 已完成绿 / 异常红环 / 空闲灰。 */
+/** 状态点：运行中蓝呼吸 / 已完成紫 / 异常红环 / 待确认橙呼吸 / 空闲灰（ADR-0022）。 */
 const dotVisual = computed(() => tabVisual(engine.activeTask));
 
 /** 异常时按钮文字跟着失败段走；没有段就明确说「重试整条」。 */

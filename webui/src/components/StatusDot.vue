@@ -1,9 +1,10 @@
 <!--
-  StatusDot — 四态状态点（ADR-0013）
+  StatusDot — 五态状态点（ADR-0013 / ADR-0022）
 
-  运行中：蓝 #378ADD，呼吸（1.6s opacity + scale）
-  已完成：绿 var(--success)，静止
+  运行中：蓝 var(--status-running)，呼吸（1.6s opacity + scale）
+  已完成：紫 var(--notify-done)，静止（主题是浅绿，绿点看不见）
   异常：红 var(--danger)，向外扩散的红环（2s）
+  待确认：橙 var(--warning)，呼吸
   空闲：灰 var(--fg-subtle)，静止
 -->
 <script setup lang="ts">
@@ -45,10 +46,14 @@ withDefaults(
   animation: dot-breathe 1.6s ease-in-out infinite;
 }
 .status-dot--done {
-  background: var(--success);
+  background: var(--notify-done);
 }
 .status-dot--error {
   background: var(--danger);
+}
+.status-dot--pending {
+  background: var(--warning);
+  animation: dot-breathe 1.6s ease-in-out infinite;
 }
 /* 扩散环用伪元素：不占布局，也不影响点击区域 */
 .status-dot--error::after {

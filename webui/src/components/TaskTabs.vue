@@ -107,9 +107,12 @@ async function confirmClose() {
           <span class="truncate">{{ tab.label }}</span>
           <span
             class="text-[10px] shrink-0 tabular-nums"
-            :class="tab.visual === 'error'
-              ? 'text-[color:var(--danger)]'
-              : 'text-fg-subtle'"
+            :class="{
+              'text-[color:var(--danger)] font-medium': tab.visual === 'error',
+              'text-[color:var(--notify-done)] font-medium': tab.visual === 'done',
+              'text-[color:var(--warning)] font-medium': tab.visual === 'pending',
+              'text-fg-subtle': tab.visual === 'running' || tab.visual === 'idle',
+            }"
           >
             {{ tab.progress }}
           </span>
