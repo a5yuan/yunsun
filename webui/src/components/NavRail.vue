@@ -75,18 +75,26 @@ const items: NavItem[] = [
     icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   },
 ];
+
+const emit = defineEmits<{ "open-risk": [] }>();
+
+const mainItems = items.filter((it) => it.key !== "settings");
+const settingsItem = items.find((it) => it.key === "settings")!;
+
+/** 「使用边界与风险」入口（ADR-0023）：盾牌线稿，和导航项同一套风格。 */
+const RISK_ICON =
+  '<path d="M12 3 4.5 6v5.5c0 4.3 3.1 7.9 7.5 9.5 4.4-1.6 7.5-5.2 7.5-9.5V6L12 3z"/><path d="m9 12 2 2 4-4"/>';
 </script>
 
 <template>
   <nav class="nav-rail" aria-label="主导航">
     <button
-      v-for="it in items"
+      v-for="it in mainItems"
       :key="it.key"
       type="button"
       class="nav-item"
       :class="{
         'is-on': activePage === it.key,
-        'nav-settings': it.key === 'settings',
         'has-hint': it.key === 'operation' && !!hint,
       }"
       :data-nav-hint="it.key === 'operation' && hint ? hint.kind : undefined"
@@ -122,6 +130,62 @@ const items: NavItem[] = [
         <span class="nav-hint-text">{{ hint.text }}</span>
         <span class="nav-hint-count" aria-hidden="true">{{ hint.count }}</span>
       </span>
+    </button>
+
+    <!-- 使用边界与风险（ADR-0023）：不是页面，点击弹窗，不亮选中态 -->
+    <button
+      type="button"
+      class="nav-item nav-risk"
+      data-nav-risk
+      aria-label="使用边界与风险"
+      title="使用边界与风险"
+      @click="emit('open-risk')"
+    >
+      <span class="nav-icon">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          v-html="RISK_ICON"
+        />
+      </span>
+      <span class="nav-label">使用边界与风险</span>
+      <span class="nav-short">边界</span>
+    </button>
+
+    <button
+      type="button"
+      class="nav-item nav-settings"
+      :class="{ 'is-on': activePage === settingsItem.key }"
+      :aria-current="activePage === settingsItem.key ? 'page' : undefined"
+      :aria-label="settingsItem.label"
+      :title="settingsItem.label"
+      @click="setPage(settingsItem.key)"
+    >
+      <span class="nav-icon">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          v-html="settingsItem.icon"
+        />
+      </span>
+      <span class="nav-label">{{ settingsItem.label }}</span>
+      <span class="nav-short">{{ settingsItem.short }}</span>
     </button>
   </nav>
 </template>
@@ -168,7 +232,8 @@ const items: NavItem[] = [
   border-radius: var(--radius-pill);
   background: var(--mint);
 }
-.nav-settings {
+/* 底部区：「使用边界与风险」在上、「设置」在下（ADR-0023） */
+.nav-risk {
   margin-top: auto;
 }
 .nav-short {

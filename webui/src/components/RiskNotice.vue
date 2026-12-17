@@ -1,22 +1,20 @@
 <!--
-  使用边界入口 —— 主界面只占一行很淡的小链接，不抢注意力。
-  点开才用弹窗展示完整内容（半自动说明 + 风险）。
+  使用边界弹窗 —— 入口在左侧导航「设置」上方的「使用边界与风险」项（ADR-0023）。
+  这里只负责弹窗：首次运行强制显示（first），平时由 open 控制。
 
   为什么不做成常驻黄条：一整条黄条太突兀、占顶部空间，还关不掉。
-  但风险/边界又不能彻底藏起来（法律上要有知情入口），所以折中成一行小链接：
-  永远找得到，但平时不打扰。见 ADR-0017。
+  但风险/边界又不能彻底藏起来（法律上要有知情入口），所以收成一个常驻入口：
+  永远找得到，但平时不打扰。见 ADR-0017 / ADR-0023。
 -->
 <script setup lang="ts">
-import { ref } from "vue";
 import { GlassDialog } from "@/ui/components/dialog";
 import { GlassButton } from "@/ui/components/button";
 
-const props = defineProps<{ first: boolean }>();
-const emit = defineEmits<{ accepted: [] }>();
-const open = ref(false);
+const props = defineProps<{ first: boolean; open?: boolean }>();
+const emit = defineEmits<{ accepted: []; "update:open": [boolean] }>();
 
 function accept() {
-  open.value = false;
+  emit("update:open", false);
   if (props.first) emit("accepted");
 }
 
@@ -36,19 +34,13 @@ const boundaries = [
 </script>
 
 <template>
-  <!-- 固定在右下角，不占文档流、不抢顶部空间（见 ADR-0017）。 -->
-  <div class="fixed bottom-4 right-4 z-30">
-    <button
-      type="button"
-      class="inline-flex items-center gap-1 text-[11px] text-fg-subtle hover:text-fg-muted transition-colors rounded-full px-2.5 py-1 bg-bg-panel/80 border border-bg-border backdrop-blur-sm"
-      @click="open = true"
-    >
-      <span aria-hidden="true">ⓘ</span>
-      <span>使用边界与风险 · 了解详情</span>
-    </button>
-  </div>
-
-  <GlassDialog :model-value="first || open" @update:model-value="open = $event" title="使用边界与风险" icon="ⓘ" width="32rem">
+  <GlassDialog
+    :model-value="first || !!open"
+    @update:model-value="emit('update:open', $event)"
+    title="使用边界与风险"
+    icon="ⓘ"
+    width="32rem"
+  >
     <div class="flex flex-col gap-4 text-sm leading-relaxed">
       <!-- 先讲半自动 -->
       <section class="flex flex-col gap-1.5">

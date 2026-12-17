@@ -40,6 +40,8 @@ const showSettings = ref(false);
 const settingsTab = ref<"model" | "resume" | "prompt">("model");
 const showWizard = ref(false);
 const firstNotice = ref(false);
+// 使用边界弹窗的开关：入口在左侧导航「设置」上方（ADR-0023）
+const riskOpen = ref(false);
 
 function openSettingsAt(tab: "model" | "resume" | "prompt" = "model") {
   settingsTab.value = tab;
@@ -249,8 +251,14 @@ onBeforeUnmount(() => {
       <ConnectionIndicator />
     </header>
 
-    <!-- 风险告知：默认收起成一行，随时可点开；不提供关闭 -->
-    <RiskNotice v-if="firstNotice || !engine.isFullscreen" :first="firstNotice" @accepted="beginWizard" />
+    <!-- 风险告知：入口在左侧导航「设置」上方；首次运行强制弹一次（ADR-0023） -->
+    <RiskNotice
+      v-if="firstNotice || !engine.isFullscreen"
+      :first="firstNotice"
+      :open="riskOpen"
+      @update:open="riskOpen = $event"
+      @accepted="beginWizard"
+    />
 
     <!-- config.yaml 读不出来时会静默用默认值，必须让人知道 -->
     <ConfigErrorBar
@@ -271,7 +279,7 @@ onBeforeUnmount(() => {
 
     <main class="flex-1 min-h-0 overflow-hidden flex">
       <!-- 常驻导航：窄屏使用短标签，不改变内容区宽度 -->
-      <NavRail v-if="!engine.isFullscreen" />
+      <NavRail v-if="!engine.isFullscreen" @open-risk="riskOpen = true" />
 
       <!-- 内容区：平台标签 + 当前页 -->
       <div class="flex-1 flex flex-col min-w-0 overflow-hidden">
