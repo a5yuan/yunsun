@@ -962,6 +962,48 @@ def _main_impl():
         except Exception:
             pass
 
+    def _hide_to_tray() -> bool:
+        """隐藏窗口到托盘。成功返回 True（调用方应取消本次关闭）。"""
+        tray = state["tray"]
+        if tray is None or not tray.started:
+            return False
+        result = runtime.command({
+            "request_id": uuid.uuid4().hex,
+            "action": "hide",
+            "run_id": runtime.state().get("run_id"),
+        })
+        if result.get("window") != "hidden":
+            return False
+        tray.notify("已最小化到托盘，采集会继续在后台运行。右键托盘图标可退出。")
+        return True
+
+    def _ask_close_in_background():
+        """后台线程里问关窗三选：网页优先，网页桥不可用才退回原生 MessageBox。
+
+        不能在 closing 回调（UI 线程）里调 window.evaluate_js：pywebview 的
+        evaluate_js 会 semaphore.acquire() 等一个「被调度回 UI 线程执行」的回调，
+        在 UI 线程上等它 = 自己等自己 → 死锁，窗口变成「未响应」。
+        """
+        tray_ready = state["tray"] is not None and state["tray"].started
+        action = _closing_decision(
+            load_close_behavior(), tray_available=tray_ready, window=window
+        )
+        if action == "defer":
+            return  # 网页自己弹三选；用户选完由页面调 window_action
+        # action == "ask"：网页桥不可用 → 原生三选
+        running = 1 if runtime.state().get("phase") == "active" else 0
+        choice = _ask_close_choice(running=running, pending=_pending_count())
+        if choice == "cancel":
+            return  # 保留页面和未提交输入
+        if choice == "tray" and not tray_ready:
+            choice = "quit"  # 没有托盘入口，不允许无入口常驻
+        if _ask_remember():
+            save_close_behavior(choice)
+        if choice == "tray":
+            _hide_to_tray()
+        else:
+            _quit_app()
+
     def _on_closing():
         if state["exiting"]:
             return True  # 允许关闭
@@ -969,34 +1011,24 @@ def _main_impl():
         tray = state["tray"]
         tray_ready = tray is not None and tray.started
         behavior = load_close_behavior()
-        action = _closing_decision(
-            behavior, tray_available=tray_ready, window=window
-        )
+        from src.desktop_runtime import resolve_close_action
 
-        if action == "defer":
-            # 网页三选优先；JS 不可用时才退回原生 MessageBox，避免两套同时弹。
-            return False
+        action = resolve_close_action(behavior, tray_available=tray_ready)
+
         if action == "ask":
-            running = 1 if runtime.state().get("phase") == "active" else 0
-            choice = _ask_close_choice(running=running, pending=_pending_count())
-            if choice == "cancel":
-                return False  # 保留页面和未提交输入
-            if choice == "tray" and not tray_ready:
-                choice = "quit"  # 没有托盘入口，不允许无入口常驻
-            if _ask_remember():
-                save_close_behavior(choice)
-            action = choice
+            # closing 事件在 UI 线程同步执行（pywebview 的 Event(should_lock=True)）。
+            # 直接在这里 evaluate_js 会死锁（见 _ask_close_in_background），所以
+            # 先取消这次原生关闭，把「问网页三选」丢给后台线程。
+            threading.Thread(
+                target=_ask_close_in_background, name="close-ask", daemon=True
+            ).start()
+            return False
 
         if action == "hide" and tray_ready:
-            result = runtime.command({
-                "request_id": uuid.uuid4().hex,
-                "action": "hide",
-                "run_id": runtime.state().get("run_id"),
-            })
-            if result.get("window") != "hidden":
-                return True
-            tray.notify("已最小化到托盘，采集会继续在后台运行。右键托盘图标可退出。")
-            return False  # 取消关闭
+            if _hide_to_tray():
+                return False  # 取消关闭
+            # 隐藏失败（比如 runtime 已不可用）→ 放行关闭，避免卡在关不掉的状态
+            return True
 
         # 彻底退出：放行关闭；服务收尾由 webview 主循环返回后统一完成。
         state["exiting"] = True

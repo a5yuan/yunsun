@@ -7,9 +7,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -44,31 +42,52 @@ class CloseBehaviorBody(BaseModel):
     behavior: str
 
 
-def _require_runtime() -> DesktopRuntime:
-    runtime = _runtime
-    if runtime is None:
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "RUNTIME_UNAVAILABLE", "message": "桌面运行时尚未就绪"},
-        )
-    return runtime
+def _runtime_unavailable() -> JSONResponse:
+    """运行时未注入：沿用前端 ``approvalFetch`` 约定的 ``{ok:false, code, error}``。
+
+    界面读状态/发命令走 ``approvalFetch``：``ok !== true`` 就当失败，错误码取
+    顶层 ``code``、文案取 ``error``。用 FastAPI 的 ``{"detail": {...}}`` 会让
+    界面永远看到 HTTP_503 / HTTP_409，拿不到 RUNTIME_UNAVAILABLE / STALE_RUN。
+    """
+    return JSONResponse(
+        status_code=503,
+        content={
+            "ok": False,
+            "code": "RUNTIME_UNAVAILABLE",
+            "error": "桌面运行时尚未就绪",
+        },
+    )
 
 
 @router.post("/command")
-def runtime_command(body: RuntimeCommandBody) -> dict[str, Any]:
-    runtime = _require_runtime()
+def runtime_command(body: RuntimeCommandBody):
+    runtime = _runtime
+    if runtime is None:
+        return _runtime_unavailable()
     try:
-        return runtime.command(body.model_dump())
+        state = runtime.command(body.model_dump())
     except RuntimeCommandError as exc:
-        raise HTTPException(
+        return JSONResponse(
             status_code=exc.status_code,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+            content={"ok": False, "code": exc.code, "error": exc.message},
+        )
+    return {"ok": True, **state}
 
 
 @router.get("/state")
-def runtime_state() -> dict[str, Any]:
-    return _require_runtime().state()
+def runtime_state():
+    runtime = _runtime
+    if runtime is None:
+        return _runtime_unavailable()
+    # close_behavior 不是状态机字段，是配置里的关窗偏好；前端「设置 → 窗口」
+    # 靠它回显已保存的值（缺了会永远显示默认 ask）。
+    from src import config
+
+    return {
+        "ok": True,
+        **runtime.state(),
+        "close_behavior": config.load_close_behavior(),
+    }
 
 
 @router.post("/close-behavior")

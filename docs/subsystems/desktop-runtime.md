@@ -103,6 +103,29 @@ Content-Type: application/json
 退出进度走完后，`App.vue` 调 `window.pywebview.api.quit_app()`，
 由 `_PickApi.quit_app` 触发同一条退出流程，避免「后端已停但窗口不关」。
 
+### 关窗回调不能在 UI 线程调 `evaluate_js`
+
+pywebview 的 `window.events.closing` 是 `Event(should_lock=True)`：回调在
+**UI 线程同步**执行。`window.evaluate_js` 内部 `semaphore.acquire()` 等的是
+「被 `syncContextTaskScheduler` 调度回 UI 线程的 `ContinueWith` 回调」——
+在 UI 线程上等它 = 自己等自己，**死锁 → 窗口「未响应」**（2026-12-18 实测：
+点 X 必卡死，`Responding=False`）。
+
+所以 `run_gui._on_closing` 在 `ask` 偏好下**不直接调 `_request_page_close`**：
+先 `return False` 取消这次原生关闭，把「问网页三选」丢给后台线程
+`_ask_close_in_background`（在后台线程里 `evaluate_js` 是正常路径）。
+网页桥不可用时原生 MessageBox 回退也在该线程里弹。`tests/test_ys14_runtime.py`
+的 `test_closing_callback_never_calls_evaluate_js_on_ui_thread` 是源码级守卫。
+
+### 接口响应形状要跟 `approvalFetch` 对齐
+
+`GET /api/runtime/state`、`POST /api/runtime/command` 的成功响应必须带
+`ok: true`，失败响应是顶层 `{ok:false, code, error}`（不是 FastAPI 的
+`{"detail": {...}}`）。前端 `approvalFetch` 只认 `data.ok === true`：少了
+`ok` 就把「读到了状态」当失败（`runtimeState=null`，弹窗显示「数量未知」，
+点任何按钮报 `NO_STATE`），错误码也只会显示 `HTTP_409` 而不是 `STALE_RUN`。
+`state` 响应另带 `close_behavior`（配置值），给「设置 → 窗口」回显用。
+
 ## 验证
 
 - `tests/test_ys14_runtime.py`：迁移与唯一索引、hide/show 不重建调度器、

@@ -238,8 +238,14 @@ class RuntimeApiTest(RuntimeFixture):
         self.client = TestClient(server_app.app)
 
     def test_state_and_command(self):
+        """前端 approvalFetch 要求成功响应带 ok:true，失败响应带顶层 code/error。
+
+        少了 ok:true 时界面会把「读到了状态」当失败（runtimeState=null）：
+        弹窗显示「数量未知」，点任何按钮都报 NO_STATE（2026-12-18 真机实测）。
+        """
         state = self.client.get("/api/runtime/state")
         self.assertEqual(state.status_code, 200)
+        self.assertIs(state.json().get("ok"), True)
         run_id = state.json()["run_id"]
 
         hide = self.client.post(
@@ -247,6 +253,7 @@ class RuntimeApiTest(RuntimeFixture):
             json={"request_id": "api-hide", "action": "hide", "run_id": run_id},
         )
         self.assertEqual(hide.status_code, 200)
+        self.assertIs(hide.json().get("ok"), True)
         self.assertEqual(hide.json()["window"], "hidden")
 
         show = self.client.post(
@@ -254,6 +261,7 @@ class RuntimeApiTest(RuntimeFixture):
             json={"request_id": "api-show", "action": "show", "run_id": run_id},
         )
         self.assertEqual(show.status_code, 200)
+        self.assertIs(show.json().get("ok"), True)
         self.assertEqual(show.json()["window"], "visible")
 
     def test_stale_run_returns_409(self):
@@ -262,13 +270,17 @@ class RuntimeApiTest(RuntimeFixture):
             json={"request_id": "api-old", "action": "quit", "run_id": "run-old"},
         )
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["detail"]["code"], "STALE_RUN")
+        body = response.json()
+        self.assertIs(body["ok"], False)
+        self.assertEqual(body["code"], "STALE_RUN")
 
     def test_unavailable_runtime_returns_503(self):
         routes_runtime.set_desktop_runtime(None)
         response = self.client.get("/api/runtime/state")
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json()["detail"]["code"], "RUNTIME_UNAVAILABLE")
+        body = response.json()
+        self.assertIs(body["ok"], False)
+        self.assertEqual(body["code"], "RUNTIME_UNAVAILABLE")
 
 
 class CloseBehaviorTest(unittest.TestCase):
@@ -455,6 +467,31 @@ class CloseBridgeTest(unittest.TestCase):
             _closing_decision("quit", tray_available=True, window=FakeWindow()),
             "quit",
         )
+
+    def test_closing_callback_never_calls_evaluate_js_on_ui_thread(self):
+        """closing 事件在 UI 线程同步执行（pywebview ``Event(should_lock=True)``）。
+
+        在回调里直接 ``window.evaluate_js`` 会死锁：evaluate_js 等的那个回调
+        被调度回 UI 线程，而 UI 线程正卡在 semaphore.acquire() 上 —— 窗口
+        「未响应」（2026-12-18 实测）。问网页三选必须丢到后台线程。
+        """
+        src = Path(__file__).resolve().parent.parent.joinpath("run_gui.py").read_text(
+            encoding="utf-8"
+        )
+        start = src.index("def _on_closing():")
+        end = src.index("def _on_start():", start)
+        body = src[start:end]
+        code = "\n".join(
+            line for line in body.splitlines() if not line.strip().startswith("#")
+        )
+        self.assertNotIn("evaluate_js", code, "_on_closing 里不能直接调 evaluate_js")
+        self.assertIn("_ask_close_in_background", body)
+        self.assertIn("threading.Thread", body)
+
+        bg_start = src.index("def _ask_close_in_background():")
+        bg_end = src.index("def _on_closing():", bg_start)
+        bg_body = src[bg_start:bg_end]
+        self.assertIn("_closing_decision", bg_body)
 
     def test_window_action_hides_or_quits_without_opening_dialogs(self):
         from run_gui import _WindowActionBridge
