@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 小红书检索加「发布时间」筛选（默认当天=一天内，可在运行配置里改成一周内/半年内/不限）。不是 URL 参数，在结果页的「筛选」面板里点；列表刷新后会自动重新应用。
 - 修复点击关闭窗口就「未响应」卡死：关窗回调在 UI 线程同步执行，回调里调 `window.evaluate_js` 会死锁（它等的回调要 UI 线程来跑）。问网页三选改丢后台线程。
 - 修复关窗三选对话框读不到运行状态（显示「数量未知」、点按钮报 `NO_STATE`）：`/api/runtime/state` 与 `/api/runtime/command` 的响应补上前端 `approvalFetch` 约定的 `ok:true`，失败响应改顶层 `code`/`error`；state 顺带带 `close_behavior`。
+- 修复 BOSS 检索「重复」跳过多、刷新后重复点同一岗位：列表 `securityId` 每次刷新都会变，改用稳定的 `encryptJobId` 做已处理标记 / 列表指纹 / 点击前查重；`_job_area` 只认「·」分隔，BOSS 的 `locationName` 是空格分隔（「深圳 南山区 科技园」），区域去重一直失效。
 
 ## [0.4.0] - 2026-12-11
 

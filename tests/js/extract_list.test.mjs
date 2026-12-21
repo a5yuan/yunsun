@@ -14,6 +14,7 @@ function vm(data) {
 function job(securityId, over = {}) {
   return {
     securityId,
+    encryptJobId: `e-${securityId}`,
     jobName: `岗位-${securityId}`,
     salaryDesc: '10-20K',
     areaDistrict: '西湖区',
@@ -50,6 +51,7 @@ test('定向选择器：读取卡片上的 Vue 实例并保持字段原样', () 
   assert.deepEqual(result, [
     {
       securityId: 's1',
+      encryptJobId: 'e-s1',
       jobName: '岗位-s1',
       salaryDesc: '10-20K',
       areaDistrict: '西湖区',
@@ -57,12 +59,22 @@ test('定向选择器：读取卡片上的 Vue 实例并保持字段原样', () 
     },
     {
       securityId: 's2',
+      encryptJobId: 'e-s2',
       jobName: '岗位-s2',
       salaryDesc: '',
       areaDistrict: '',
       brandName: '',
     },
   ]);
+});
+
+test('encryptJobId 缺失时给空串（securityId 每次刷新会变，去重要靠它）', () => {
+  const data = job('s3');
+  delete data.encryptJobId;
+  const result = runProbe(PROBE, { document: makeDocument([cardNode(data)]) });
+
+  assert.equal(result.length, 1);
+  assert.equal(result[0].encryptJobId, '');
 });
 
 test('定向选择器：Vue 实例挂在卡片父节点时也能取到', () => {

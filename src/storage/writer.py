@@ -1,11 +1,16 @@
 import json
 import os
+import re
 from datetime import datetime
 
 
 def _job_area(job):
-    """从详情 location（如「北京·朝阳区」）取区域；取不到返回空串。"""
-    parts = [p.strip() for p in str(job.get("location") or "").split("·") if p.strip()]
+    """从详情 location 取区域；取不到返回空串。
+
+    BOSS 的 locationName 是空格分隔的「深圳 南山区 科技园」；智联 / 老数据用
+    「北京·朝阳区」。两种分隔符都认，否则 BOSS 这边区域永远是空、区域去重失效。
+    """
+    parts = [p for p in re.split(r"[·\s]+", str(job.get("location") or "")) if p]
     return parts[1] if len(parts) >= 2 else ""
 
 

@@ -15,6 +15,9 @@
         if (innerData && innerData.securityId && innerData.jobName) {
             jobs.push({
                 securityId: innerData.securityId,
+                // securityId 每次刷新列表都会变（实测），encryptJobId 才稳定：
+                // 去重 / processed_sids 用它，点击仍用 securityId。
+                encryptJobId: innerData.encryptJobId || '',
                 jobName: innerData.jobName,
                 salaryDesc: innerData.salaryDesc || '',
                 areaDistrict: innerData.areaDistrict || '',

@@ -49,11 +49,21 @@ RELOAD_WAIT_TIMEOUT = 5.0
 BATCH_PROBE_SIZE = 40
 
 
+def _card_uid(card):
+    """卡片的稳定身份：encrypt_job_id 优先。
+
+    有的平台列表卡片的 job_id（点击/探测要用它）每次刷新都会变；
+    encrypt_job_id 才是跨刷新稳定的。用它做「已处理」标记与列表指纹，刷新后
+    才认得出同一个岗位；没有 encrypt_job_id 的平台退回 job_id。
+    """
+    return str(card.get("encrypt_job_id") or card.get("job_id") or "")
+
+
 def _list_fingerprint(jobs):
-    """列表指纹：卡片数 + 首尾 job_id；空列表返回 None。"""
+    """列表指纹：卡片数 + 首尾稳定 ID；空列表返回 None。"""
     if not jobs:
         return None
-    return (len(jobs), jobs[0].get("job_id"), jobs[-1].get("job_id"))
+    return (len(jobs), _card_uid(jobs[0]), _card_uid(jobs[-1]))
 
 
 def _safe_tag(text):
@@ -757,7 +767,10 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
 
             prof_n["cards"] += 1
             sid = card.get("job_id")
-            if not sid or sid in processed_sids:
+            # 已处理标记用稳定身份（encrypt_job_id）：job_id 刷新后会变，
+            # 用 sid 记的话刷新后同一岗位会被当成新岗位再点一遍、还误记成「重复」。
+            uid = _card_uid(card)
+            if not sid or not uid or uid in processed_sids:
                 continue
 
             # === 熔断检测：登录失效/数据脱敏 ===
@@ -770,7 +783,7 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
                 # 跳出 for 循环，回到 while 开头重新执行 adapter.list_jobs()
                 break
 
-            processed_sids.add(sid)
+            processed_sids.add(uid)
             processed_count += 1
             job_name = card.get("title", "?")
             brand_name = card.get("company", "")
@@ -781,6 +794,14 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
                 skip_count += 1
                 prof_n["skip_salary"] += 1
                 ctrl.log(f"  [SKIP] 薪资不符: {job_name[:20]} ({salary_desc})")
+                _emit_progress()
+                continue
+
+            # === encryptJobId 精确查重（点击前就能拦掉）===
+            if card.get("encrypt_job_id") and writer.has_job_id(card.get("encrypt_job_id")):
+                skip_count += 1
+                prof_n["skip_dup"] += 1
+                ctrl.log(f"  [SKIP] 重复(encryptJobId): {job_name[:20]}")
                 _emit_progress()
                 continue
 
@@ -801,7 +822,7 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
                     if len(lookahead) >= BATCH_PROBE_SIZE:
                         break
                     oid = other.get("job_id")
-                    if not oid or oid in processed_sids or oid in online_cache:
+                    if not oid or _card_uid(other) in processed_sids or oid in online_cache:
                         continue
                     lookahead.append(oid)
                 batch = _prefetch_online(probe_batch, lookahead)

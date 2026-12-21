@@ -53,6 +53,12 @@ class TestOutputWriter(unittest.TestCase):
         self.writer.save_job(_job(location="北京"), 1)
         self.assertTrue(self.writer.is_duplicate("后端工程师", "示例公司", "海淀区"))
 
+    def test_space_separated_location_area(self):
+        """BOSS 的 locationName 是空格分隔的「深圳 南山区 科技园」，区域去重得认。"""
+        self.writer.save_job(_job(location="深圳 南山区 科技园"), 1)
+        self.assertTrue(self.writer.is_duplicate("后端工程师", "示例公司", "南山区"))
+        self.assertFalse(self.writer.is_duplicate("后端工程师", "示例公司", "福田区"))
+
     def test_has_job_id(self):
         self.writer.save_job(_job(eid="eid-1"), 1)
         self.assertTrue(self.writer.has_job_id("eid-1"))

@@ -372,6 +372,8 @@ class BossAdapter:
     def _to_card(item: dict) -> JobCard:
         return {
             "job_id": item.get("securityId") or "",
+            # 稳定身份：securityId 会随列表刷新变，encryptJobId 不变
+            "encrypt_job_id": item.get("encryptJobId") or "",
             "title": item.get("jobName", "?"),
             "salary": item.get("salaryDesc", ""),
             "area": item.get("areaDistrict", ""),

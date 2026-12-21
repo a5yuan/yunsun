@@ -45,9 +45,14 @@ class SearchCriteria(TypedDict, total=False):
 
 
 class JobCard(TypedDict):
-    """列表卡片。job_id 是平台内稳定 ID；BOSS 把 securityId 映射进来。"""
+    """列表卡片。job_id 是平台内稳定 ID；BOSS 把 securityId 映射进来。
+
+    ``encrypt_job_id``（可选）是更稳定的跨刷新身份：BOSS 的 securityId 每次
+    刷新列表都会变，encryptJobId 不变，去重/已处理标记优先用它。
+    """
 
     job_id: str
+    encrypt_job_id: str
     title: str
     salary: str
     area: str
