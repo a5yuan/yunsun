@@ -19,6 +19,7 @@ class OutputWriter:
 
     def __init__(self, output_dir, tag=None):
         os.makedirs(output_dir, exist_ok=True)
+        self.output_dir = output_dir
         today = datetime.now().strftime("%Y-%m-%d")
         suffix = f"_{tag}" if tag else ""
         self.json_path = os.path.join(output_dir, f"jobs_{today}{suffix}.json")
@@ -27,7 +28,10 @@ class OutputWriter:
         # 但排除项要能查 —— 调规则时得看见误杀了什么，否则改不动。
         self.rejected_path = os.path.join(output_dir, f"rejected_{today}{suffix}.json")
         self.all_jobs = self._load_existing()
-    
+        # 历史文件（其他日期的 jobs_*.json）只用于查重，不写回：
+        # 之前只比对当天文件，昨天采过/投过的岗位今天再搜到会被当新数据写进来。
+        self._history = self._load_history()
+
     def _load_existing(self):
         if os.path.exists(self.json_path):
             try:
@@ -35,15 +39,37 @@ class OutputWriter:
                     return json.load(f)
             except: pass
         return []
-    
-    def is_duplicate(self, title, company, area=""):
-        """内存查重。
 
-        同名同公司默认视为重复；若两边都能取到区域且区域不同，则视为
-        不同岗位（同一公司在多个城市/区域同时招人）。区域缺失时保持旧口径。
+    def _load_history(self):
+        """读同目录其他日期的 jobs_*.json（不含当前文件），供跨天查重。
+
+        只读不改；坏文件跳过。缺字段的老记录照常参与（按 title/company 查重）。
         """
+        history = []
+        try:
+            names = sorted(os.listdir(self.output_dir))
+        except OSError:
+            return history
+        current = os.path.abspath(self.json_path)
+        for name in names:
+            if not (name.startswith("jobs_") and name.endswith(".json")):
+                continue
+            path = os.path.join(self.output_dir, name)
+            if os.path.abspath(path) == current:
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                continue
+            if isinstance(data, list):
+                history.extend(x for x in data if isinstance(x, dict))
+        return history
+
+    @staticmethod
+    def _matches(jobs, title, company, area):
         area = (area or "").strip()
-        for x in self.all_jobs:
+        for x in jobs:
             if x.get('title') != title or x.get('company') != company:
                 continue
             other = _job_area(x)
@@ -52,11 +78,23 @@ class OutputWriter:
             return True
         return False
 
+    def is_duplicate(self, title, company, area=""):
+        """查重：当天文件 + 历史文件。
+
+        同名同公司默认视为重复；若两边都能取到区域且区域不同，则视为
+        不同岗位（同一公司在多个城市/区域同时招人）。区域缺失时保持旧口径。
+        """
+        if self._matches(self.all_jobs, title, company, area):
+            return True
+        return self._matches(self._history, title, company, area)
+
     def has_job_id(self, job_id):
-        """encryptJobId 精确查重：跨文件、跨运行都有效。"""
+        """encryptJobId 精确查重：当天文件 + 历史文件，跨天、跨运行都有效。"""
         if not job_id:
             return False
-        return any(x.get("encrypt_job_id") == job_id for x in self.all_jobs)
+        if any(x.get("encrypt_job_id") == job_id for x in self.all_jobs):
+            return True
+        return any(x.get("encrypt_job_id") == job_id for x in self._history)
     
     @staticmethod
     def clean_text(text):

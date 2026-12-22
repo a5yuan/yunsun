@@ -70,6 +70,44 @@ class TestOutputWriter(unittest.TestCase):
         self.assertFalse(self.writer.has_job_id("eid-x"))
         self.assertTrue(self.writer.is_duplicate("旧岗位", "旧公司"))
 
+    def test_history_file_duplicate_by_job_id(self):
+        """昨天采过的岗位今天再搜到：跨天按 encrypt_job_id 判重复。"""
+        old = os.path.join(self.tmp.name, "jobs_2026-12-01_Agent.json")
+        with open(old, "w", encoding="utf-8") as f:
+            json.dump([_job(eid="eid-old")], f, ensure_ascii=False)
+
+        writer = OutputWriter(self.tmp.name, tag="Agent")
+        self.assertTrue(writer.has_job_id("eid-old"))
+        self.assertFalse(writer.has_job_id("eid-new"))
+
+    def test_history_file_duplicate_by_title_company_area(self):
+        """没有稳定 ID 的老记录也能靠 title + company + 区域挡住。"""
+        old = os.path.join(self.tmp.name, "jobs_2026-12-01_old.json")
+        with open(old, "w", encoding="utf-8") as f:
+            json.dump([{"title": "旧岗位", "company": "旧公司",
+                        "location": "北京·朝阳区"}], f, ensure_ascii=False)
+
+        writer = OutputWriter(self.tmp.name, tag="Agent")
+        self.assertTrue(writer.is_duplicate("旧岗位", "旧公司", "朝阳区"))
+        self.assertFalse(writer.is_duplicate("旧岗位", "旧公司", "海淀区"))
+
+    def test_history_file_without_job_id_does_not_block_new_id(self):
+        old = os.path.join(self.tmp.name, "jobs_2026-12-01_old.json")
+        with open(old, "w", encoding="utf-8") as f:
+            json.dump([{"title": "旧岗位", "company": "旧公司"}], f, ensure_ascii=False)
+
+        writer = OutputWriter(self.tmp.name, tag="Agent")
+        self.assertFalse(writer.has_job_id("eid-new"))
+
+    def test_broken_history_file_is_ignored(self):
+        old = os.path.join(self.tmp.name, "jobs_2026-12-01_broken.json")
+        with open(old, "w", encoding="utf-8") as f:
+            f.write("{not json")
+
+        writer = OutputWriter(self.tmp.name, tag="Agent")
+        self.assertFalse(writer.has_job_id("eid-1"))
+        self.assertFalse(writer.is_duplicate("后端工程师", "示例公司"))
+
 
 if __name__ == "__main__":
     unittest.main()

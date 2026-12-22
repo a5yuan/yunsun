@@ -12,7 +12,7 @@
 
 - **0 目标请求**：除用户可见的 `location.href` 导航外，不向目标平台域名发请求。
 - **运行资源按 `platform + browser_type` 隔离**：profile 在 `profiles/{platform}/{browser_type}`，端口文件 `.cdp_port_{platform}_{browser_type}`，输出与 tracking 在 `output/{platform}/`。BOSS 兼容旧 profile（`profiles/{browser}_profile`）和旧端口文件，避免登录态失效。
-- **一次运行一个 `BrowserManager` + 一个 `OutputWriter`**；writer 在内存里按 `(title, company)` 查重。
+- **一次运行一个 `BrowserManager` + 一个 `OutputWriter`**；writer 查重范围是「当天文件 + 同目录历史 `jobs_*.json`」：`encrypt_job_id` 精确查重与 `(title, company, 区域)` 查重都跨天生效，昨天采过/投过的岗位今天再搜到会被跳过（不再被当新数据写进今天的文件）。
 - **`securityId` 每次刷新列表都会变**（2026-12-21 实测：同一岗位刷新后 securityId 不同）；`processed_sids` 与列表指纹改用稳定的 `encryptJobId`（`_card_uid`：`encrypt_job_id` 优先，没有就退回 `job_id`）。点击 / 在线探测仍用 `securityId`。`processed_sids` 只用于本轮去重，不能持久化。
 - **停止 / 暂停在循环边界检查**；任何长等待必须走 `_interruptible_sleep`。
 - **薪资 `****` 或为空触发熔断**：暂停并等用户处理登录 / 刷新，不写入坏数据。
@@ -94,7 +94,7 @@ src.collector → server.tracer（仅函数内延迟 import）
 - **页面复用判断**：只有 query / city / salary / jobType / degree / experience 六项全部匹配且已登录，才跳过重载；少一项就会重新导航。改筛选参数时同步改 `BossAdapter.matches_criteria`。
 - **导航中被销毁的 target**：登录重定向时 `evaluate` 可能抛异常，`_goto_search` 把异常当作 `login` 处理，触发重新登录流程。
 - **`scroll_list` 故意不 await Promise**：滚动 JS 内部发异步 XHR，等 Promise 会在网络慢时卡住 CDP。
-- **查重口径是 title + company + 区域**：列表阶段用 `areaDistrict`，详情阶段从 `location` 取区域（BOSS 的 `locationName` 是空格分隔的「深圳 南山区 科技园」，智联是「北京·朝阳区」—— `_job_area` 两种分隔符都认，只认「·」会让 BOSS 的区域去重永远失效）；两边都取不到区域时回退旧口径（视为重复）。列表卡片自带 `encryptJobId` 后，点击前先用它精确查重一次；详情拿到 `encryptJobId` 后再查一次，防止跨文件重复。
+- **查重口径是 title + company + 区域**：列表阶段用 `areaDistrict`，详情阶段从 `location` 取区域（BOSS 的 `locationName` 是空格分隔的「深圳 南山区 科技园」，智联是「北京·朝阳区」—— `_job_area` 两种分隔符都认，只认「·」会让 BOSS 的区域去重永远失效）；两边都取不到区域时回退旧口径（视为重复）。列表卡片自带 `encryptJobId` 后，点击前先用它精确查重一次；详情拿到 `encryptJobId` 后再查一次。**查重同时比对同目录其他日期的 `jobs_*.json`**（只读、坏文件跳过）：之前只比当天文件，跨天重复的旧岗位（已投过的笔记）会反复被采进来。
 - **手动路线**：`keyword_search=False` 时不会自动导航，依赖用户先在浏览器里搜索 / 滚动。
 - **在线标记的 `<!---->`**：公司离线时 `.boss-logo` 里的在线图标渲染成 Vue 注释节点 `<!---->`，DOM 里根本没有 `.boss-online-icon`。因此"图标不存在 + `row_text_len > 0`"才是离线；`row_text_len == 0` 说明公司行还没渲染出来，一律归 `unknown` 放行，不当作离线。
 - **在线探针按轮缓存**：引擎每轮在在线门禁前按批（最多 `BATCH_PROBE_SIZE=40`）调用可选的 `probe_online_batch`，结果只在本轮缓存；适配器没有该方法、批量调用异常或返回空字典时，本轮剩余卡片改回逐卡 `probe_online`，三态判定、计数与证据都不变。
