@@ -34,7 +34,13 @@ function isChecked(job: ReviewJob): boolean {
   return !!key && (props.checked || []).includes(key);
 }
 
+/** 已投的岗位不能再勾选/重发：同一个岗位被重新采到时，投递记录里已有历史。 */
+function isApplied(job: ReviewJob): boolean {
+  return statusOf(job, props.tracking) === "applied";
+}
+
 function onToggleCheck(job: ReviewJob) {
+  if (isApplied(job)) return;
   const key = keyOf(job);
   if (key) emit("toggle-check", key);
 }
@@ -72,9 +78,17 @@ watch(
         v-if="selectable"
         role="checkbox"
         :aria-checked="isChecked(j) ? 'true' : 'false'"
+        :aria-disabled="isApplied(j) ? 'true' : 'false'"
         :aria-label="'勾选 ' + (j.title || '(无标题)')"
-        :title="isChecked(j) ? '取消勾选（不会发送）' : '勾选后才会进「发送所选邮件」'"
+        :title="
+          isApplied(j)
+            ? '已投，不会重复发送'
+            : isChecked(j)
+              ? '取消勾选（不会发送）'
+              : '勾选后才会进「发送所选邮件」'
+        "
         class="job-check"
+        :class="{ 'is-disabled': isApplied(j) }"
         data-testid="job-check"
         tabindex="-1"
         @click.stop="onToggleCheck(j)"
@@ -163,6 +177,10 @@ watch(
 .job-check[aria-checked="true"] {
   background: var(--accent);
   border-color: var(--accent);
+}
+.job-check.is-disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 .item-body {
   display: block;

@@ -1959,6 +1959,22 @@ def _mark_applied(platform: str, job: dict, to: str, now) -> None:
                      scope="error")
 
 
+def _job_already_applied(platform: str, job: dict) -> bool:
+    """岗位是否已经标成「已投」：已投的不允许再次发送（防重复骚扰）。"""
+    try:
+        key = track_key(str(job.get("security_id") or ""),
+                        str(job.get("encrypt_job_id") or ""))
+        if not key:
+            return False
+        record = get_runtime(platform or None).tracker.get(key) or {}
+        return str(record.get("status") or "") == "applied"
+    except Exception as exc:  # noqa: BLE001
+        # 读不到投递记录时不拦（发送闸门还有收件人/当天限额兜底），但要留痕
+        tracer.entry("app.py:_job_already_applied", "读取投递状态失败",
+                     {"error": str(exc)}, scope="error")
+        return False
+
+
 def _dedupe_history(rows: list) -> list:
     """按 (收件人, 时间) 去重。
 
@@ -2115,6 +2131,11 @@ def api_email_send(body: EmailSendBody):
         contacts = contacts if isinstance(contacts, dict) else {}
         if not str(contacts.get("email") or "").strip():
             skipped.append({"job_id": jid, "reason": "no_recipient"})
+            continue
+        if _job_already_applied(platform, job):
+            # 复核队列会重新采到前几天的同一批笔记，投递记录里已是「已投」：
+            # 不允许再发，避免同一岗位被重复投递。
+            skipped.append({"job_id": jid, "reason": "already_applied"})
             continue
         queued.append((jid, job))
 

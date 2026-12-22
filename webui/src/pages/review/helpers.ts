@@ -181,6 +181,7 @@ export function sortByScoreDesc(
 // 闸门拒绝码 → 中文说明：后端回的是 reason 标识符，不能直接甩给用户。
 export const EMAIL_REASONS: Record<string, string> = {
   no_recipient: "这篇笔记没有邮箱",
+  already_applied: "这条已经投过了，不会重复发",
   duplicate_recipient: "这个邮箱已经发过了",
   duplicate_domain_today: "今天已经给这家公司发过一封",
   recipient_hard_failed: "这个邮箱之前被拒收过",

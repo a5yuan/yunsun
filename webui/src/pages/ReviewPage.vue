@@ -62,7 +62,7 @@ const idx = ref(-1);
 const files = ref<string[]>([]);
 const file = ref<string | null>(null);
 const onlyMail = ref(true);
-/** 顶部「筛选」折叠面板：默认收起，平台/文件/只看有邮箱/邮件预览/薪资/排除词都在里面 */
+/** 顶部「筛选」折叠面板：默认收起，平台/文件/只看有邮箱/薪资/排除词都在里面 */
 const filterOpen = ref(false);
 
 // ── AI 计划 ─────────────────────────────────────────────────────────────
@@ -539,8 +539,15 @@ function isChecked(job: ReviewJob): boolean {
   return !!key && checked.value.includes(key);
 }
 
+/** 已投的岗位不允许再勾选/重发（重新采到前几天同一批笔记时会命中）。 */
+function isAppliedJob(job: ReviewJob): boolean {
+  return statusOf(job, tracking.value) === "applied";
+}
+
 function toggleCheck(key: string) {
   if (!key) return;
+  const job = jobs.value.find((j) => keyOf(j) === key);
+  if (job && isAppliedJob(job)) return;
   checked.value = checked.value.includes(key)
     ? checked.value.filter((k) => k !== key)
     : [...checked.value, key];
@@ -550,9 +557,19 @@ function clearChecked() {
   if (checked.value.length) checked.value = [];
 }
 
-/** 勾选里带邮箱的岗位：这才是「发送所选邮件 N」要发的。 */
+// 投递状态刷新后（例如别处把某条标成已投），把勾选里的已投项清掉
+watch([tracking, jobs], () => {
+  if (!checked.value.length) return;
+  const applied = new Set(
+    jobs.value.filter((j) => isAppliedJob(j)).map((j) => keyOf(j)),
+  );
+  const next = checked.value.filter((k) => !applied.has(k));
+  if (next.length !== checked.value.length) checked.value = next;
+});
+
+/** 勾选里带邮箱、且还没投过的岗位：这才是「发送所选邮件 N」要发的。 */
 const selectedEmailJobs = computed(() =>
-  jobs.value.filter((j) => isChecked(j) && !!emailOf(j)),
+  jobs.value.filter((j) => isChecked(j) && !!emailOf(j) && !isAppliedJob(j)),
 );
 /** 勾了但没邮箱的条数：发送时跳过，但要明说跳了几条。 */
 const selectedNoMailCount = computed(() => {
@@ -1535,9 +1552,17 @@ const TABS: { key: ReviewFilter; label: string }[] = [
           class="btn-ghost !py-1.5 text-xs"
           data-testid="filter-toggle"
           :aria-expanded="filterOpen"
-          title="平台、采集文件、只看有邮箱、邮件预览、薪资与排除词都在这里"
+          title="平台、采集文件、只看有邮箱、薪资与排除词都在这里"
           @click="filterOpen = !filterOpen"
         >{{ filterOpen ? "筛选 ▴" : "筛选 ▾" }}</button>
+
+        <button
+          type="button"
+          class="btn-ghost !py-1.5 text-xs"
+          data-testid="email-preview-btn"
+          title="预览当前选中岗位的邮件草稿（只读，不发送）"
+          @click="openEmailPreview"
+        >邮件预览</button>
 
         <button
           type="button"
@@ -1610,12 +1635,6 @@ const TABS: { key: ReviewFilter; label: string }[] = [
           title="只显示正文里留了邮箱的笔记（能一键发送的那批）"
           @click="toggleOnlyMail"
         >只看有邮箱</button>
-        <button
-          type="button"
-          class="btn-ghost !py-1.5 text-xs"
-          title="预览邮件草稿（只读示例）"
-          @click="openEmailPreview"
-        >邮件预览</button>
         <input
           :value="smin ?? ''"
           type="number"

@@ -42,10 +42,16 @@ class _Base(unittest.TestCase):
             "port": 465, "use_tls": True, "mailbox_url": "",
         }
 
+        # 投递记录也要指向临时目录：_mark_applied 走 get_runtime，不隔离会把
+        # 测试岗位（j1/j2/a1）写进真实 output/xhs/tracking.json，复核页就多出假「已投」。
+        from src.tracking import Tracker
+        self.tracker = Tracker(path=os.path.join(self.out, "tracking.json"))
+        runtime = type("_Runtime", (), {"tracker": self.tracker})()
         patches = [
             mock.patch.object(server_app, "get_config", lambda *a, **k: {"output_dir": self.out}),
             mock.patch.object(server_app, "load_ai_config", lambda: self.ai_cfg),
             mock.patch.object(server_app, "load_email_config", lambda: self.email_cfg),
+            mock.patch.object(server_app, "get_runtime", lambda *a, **k: runtime),
         ]
         for p in patches:
             p.start()
@@ -270,6 +276,32 @@ class TestSend(_Base):
         self.assertEqual(resp["queued"], 1)
         self.assertEqual(resp["skipped"], [{"job_id": "nope", "reason": "job_not_found"}])
         self.assertEqual(send.call_count, 1)
+
+    def test_already_applied_job_is_skipped(self):
+        """已投的岗位不允许重复发送（复核页重新采到旧笔记时会命中）。"""
+        self.tracker.update("j1", {"status": "applied", "sent_to": "hr1@a.com"})
+
+        with mock.patch.object(server_app, "send_mail",
+                               return_value={"ok": True, "message_id": "m"}) as send, \
+             mock.patch.object(server_app, "record_sent"), \
+             mock.patch.object(server_app, "load_history", return_value=[]):
+            resp = self._send(self._body(["j1", "j2"]))
+
+        self.assertTrue(resp["ok"])
+        self.assertEqual(resp["queued"], 1)
+        self.assertEqual(resp["skipped"], [{"job_id": "j1", "reason": "already_applied"}])
+        self.assertEqual(send.call_count, 1)
+
+    def test_all_applied_returns_error(self):
+        self.tracker.update("j1", {"status": "applied"})
+        self.tracker.update("j2", {"status": "applied"})
+
+        resp = server_app.api_email_send(self._body(["j1", "j2"]))
+
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"], "没有可发送的岗位")
+        self.assertEqual([s["reason"] for s in resp["skipped"]],
+                         ["already_applied", "already_applied"])
 
     def test_no_recipient_is_skipped(self):
         resp = server_app.api_email_send(self._body(["j3"]))

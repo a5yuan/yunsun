@@ -120,7 +120,7 @@ INIT = """
     ok: true, jobs: init.jobs, file: 'jobs_2026-12-17_x.json',
     files: ['jobs_2026-12-17_x.json'],
   });
-  reviewApi.getTracking = async () => ({});
+  reviewApi.getTracking = async () => (init.tracking || {});
   reviewApi.aiPlan = async () => ({ ok: true, exists: true, items: init.aiItems });
   reviewApi.emailSend = async (body) => {
     calls.send.push(body);
@@ -133,7 +133,7 @@ INIT = """
 
 
 @contextmanager
-def page_with_review(bundle_, platform='xhs', jobs=None, ai_items=None):
+def page_with_review(bundle_, platform='xhs', jobs=None, ai_items=None, tracking=None):
     browser, payload = bundle_
     with browser.new_context(viewport={'width': 1180, 'height': 900}) as context:
         page = context.new_page()
@@ -144,6 +144,7 @@ def page_with_review(bundle_, platform='xhs', jobs=None, ai_items=None):
             'platform': platform,
             'jobs': JOBS if jobs is None else jobs,
             'aiItems': AI_ITEMS if ai_items is None else ai_items,
+            'tracking': tracking or {},
         })
         page.wait_for_timeout(150)
         yield page
@@ -224,6 +225,27 @@ class TestReviewManualSend(unittest.TestCase):
             sent = page.evaluate('calls.send')
             self.assertEqual(len(sent), 1)
             self.assertEqual(sent[0]['job_ids'], ['e-3'])   # 分最高的那条排第一
+
+    def test_applied_jobs_cannot_be_checked_or_sent(self):
+        """重新采到已投的旧笔记：勾选框禁用，不进「发送所选邮件」。"""
+        tracking = {'e-1': {'status': 'applied'}}
+        with page_with_review(self.bundle, tracking=tracking) as page:
+            # 按 AI 分降序：丙(90, e-3) / 甲(70, e-1 已投) / 乙(没打分, e-2)
+            checks = page.get_by_test_id('job-check')
+            self.assertEqual(checks.nth(1).get_attribute('aria-disabled'), 'true')
+            checks.nth(1).click(force=True)   # aria-disabled 的控件即使被强点也不该生效
+            page.wait_for_timeout(80)
+            self.assertEqual(checks.nth(1).get_attribute('aria-checked'), 'false')
+            self.assertEqual(send_button(page).inner_text().strip(), '发送所选邮件')
+            self.assertTrue(send_button(page).is_disabled())
+
+    # ── 邮件预览入口默认可见（不再藏在「筛选」折叠面板里）────────────────
+    def test_email_preview_button_is_visible_without_opening_filter(self):
+        with page_with_review(self.bundle) as page:
+            self.assertEqual(page.get_by_test_id('filter-panel').count(), 0)
+            btn = page.get_by_test_id('email-preview-btn')
+            self.assertEqual(btn.count(), 1)
+            self.assertEqual(btn.inner_text().strip(), '邮件预览')
 
     # ── 列表按 AI 分降序 ────────────────────────────────────────────────
     def test_list_is_sorted_by_ai_score_desc(self):
