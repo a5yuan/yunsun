@@ -30,7 +30,8 @@ class FakeXhsPage:
 
     def __init__(self, cards=None, url=XHS_SEARCH, detail=None,
                  login_container=False, click_lands=True, synthetic_lands=True,
-                 list_error="", cards_override=None):
+                 list_error="", cards_override=None,
+                 login_result=None, session_cookie=None):
         self.cards = cards_override if cards_override is not None else (
             cards if cards is not None else [])
         self.list_error = list_error
@@ -39,6 +40,8 @@ class FakeXhsPage:
             "ok": True, "text": "", "app_wall": False, "title": "", "url": url,
         }
         self.login_container = login_container
+        self.login_result = login_result
+        self.session_cookie = session_cookie
         self.click_lands = click_lands
         self.synthetic_lands = synthetic_lands
         self.filter_calls = []
@@ -94,6 +97,8 @@ class FakeXhsPage:
         if "xhs:detail" in expression:
             return json.dumps(self.detail)
         if "xhs:login" in expression:
+            if self.login_result is not None:
+                return json.dumps(self.login_result)
             if "xiaohongshu.com" not in self.url:
                 return json.dumps({"state": "unknown", "source": "not_xiaohongshu"})
             if self.login_container:
@@ -147,6 +152,13 @@ class FakeXhsPage:
 
     def send_cdp(self, method, params=None, timeout=30, stop_check=None):
         self.cdp_calls.append({"method": method, "params": dict(params or {})})
+        if method == "Network.getAllCookies" and self.session_cookie:
+            return {"result": {"cookies": [{
+                "name": self.session_cookie,
+                "value": "fake-session-value",
+                "domain": ".xiaohongshu.com",
+                "httpOnly": True,
+            }]}}
         return {}
 
     @staticmethod
@@ -560,6 +572,101 @@ class TestXhsLoginProbe(unittest.TestCase):
         self.assertEqual(XhsAdapter(ExplodingPage()).probe_login(),
                          {"state": "unknown", "source": "exception"})
 
+    def test_unknown_dom_falls_back_to_session_cookie(self):
+        # 页面还在加载 / 跳转中，DOM 探针读不到东西 → 用 CDP 的 httpOnly cookie 兜底
+        page = FakeXhsPage(login_result={"state": "unknown", "source": "no_signal"},
+                           session_cookie="web_session")
+        self.assertEqual(XhsAdapter(page).probe_login(),
+                         {"state": "in", "source": "cookie:web_session"})
+        self.assertIn("Network.getAllCookies",
+                      [c["method"] for c in page.cdp_calls])
+
+    def test_exception_with_session_cookie_is_logged_in(self):
+        # evaluate 撞上执行上下文切换抛异常，但 cookie 在 → 已登录，不弹扫码框
+        page = ExplodingPage(session_cookie="id_token")
+        self.assertEqual(XhsAdapter(page).probe_login(),
+                         {"state": "in", "source": "cookie:id_token"})
+
+    def test_unknown_without_cookie_stays_unknown(self):
+        page = FakeXhsPage(login_result={"state": "unknown", "source": "no_signal"})
+        self.assertEqual(XhsAdapter(page).probe_login(),
+                         {"state": "unknown", "source": "no_signal"})
+
+    def test_explicit_login_wins_over_cookie(self):
+        # 页面明确显示登录浮层（cookie 可能已过期）→ 以页面为准
+        page = FakeXhsPage(login_container=True, session_cookie="web_session")
+        self.assertEqual(XhsAdapter(page).probe_login(),
+                         {"state": "login", "source": "login_container"})
+
+    def test_cookie_from_other_domain_is_ignored(self):
+        page = FakeXhsPage(login_result={"state": "unknown", "source": "no_signal"})
+        page.send_cdp = lambda method, params=None, timeout=30, stop_check=None: {
+            "result": {"cookies": [{
+                "name": "web_session", "value": "x", "domain": ".example.com",
+            }]}
+        }
+        self.assertEqual(XhsAdapter(page).probe_login(),
+                         {"state": "unknown", "source": "no_signal"})
+
+
+class TestCollectorLoginProbeSettling(unittest.TestCase):
+    def test_probe_login_settled_retries_unknown(self):
+        from src.collector import _probe_login_settled
+
+        class _Adapter:
+            def __init__(self):
+                self.calls = 0
+
+            def probe_login(self):
+                self.calls += 1
+                if self.calls < 3:
+                    return {"state": "unknown", "source": "no_signal"}
+                return {"state": "in", "source": "cookie:web_session"}
+
+        adapter = _Adapter()
+        with mock.patch("src.collector.time.sleep"):
+            probe = _probe_login_settled(adapter)
+
+        self.assertEqual(probe["state"], "in")
+        self.assertEqual(adapter.calls, 3)
+
+    def test_probe_login_settled_returns_login_immediately(self):
+        from src.collector import _probe_login_settled
+
+        class _Adapter:
+            def __init__(self):
+                self.calls = 0
+
+            def probe_login(self):
+                self.calls += 1
+                return {"state": "login", "source": "login_container"}
+
+        adapter = _Adapter()
+        with mock.patch("src.collector.time.sleep"):
+            probe = _probe_login_settled(adapter)
+
+        self.assertEqual(probe["state"], "login")
+        self.assertEqual(adapter.calls, 1)
+
+
+class TestXhsWaitResultsLoginState(unittest.TestCase):
+    def _wait(self, page):
+        with mock.patch("src.adapters.xhs.time.sleep"):
+            return XhsAdapter(page).wait_results(timeout=0)
+
+    def test_explicit_login_returns_login(self):
+        page = FakeXhsPage(login_container=True)
+        self.assertEqual(self._wait(page)["state"], "login")
+
+    def test_unknown_is_timeout_not_login(self):
+        # 页面还没加载出来（unknown）不能当成未登录弹扫码框
+        page = FakeXhsPage(login_result={"state": "unknown", "source": "no_signal"})
+        self.assertEqual(self._wait(page)["state"], "timeout")
+
+    def test_logged_in_without_results_is_timeout(self):
+        page = FakeXhsPage(login_container=False)
+        self.assertEqual(self._wait(page)["state"], "timeout")
+
 
 class FakeBrowser:
     """完整采集流程用的假 BrowserManager：只读 URL、不碰网络。"""
@@ -751,6 +858,27 @@ class TestXhsFullPipeline(unittest.TestCase):
         exprs = getattr(browser, "filter_exprs", [])
         self.assertTrue(exprs, "结果页就绪后应调用 apply_search_filters")
         self.assertIn("一天内", exprs[0])
+
+    def test_run_collection_retries_unknown_login_probe_instead_of_asking_login(self):
+        """已登录但页面还在加载（probe 暂时 unknown）时，不能弹扫码登录。"""
+        FakeBrowser.instances.clear()
+        ctrl = QuietController()  # wait_user 会直接 AssertionError
+        probes = [
+            {"state": "unknown", "source": "no_signal"},
+            {"state": "in", "source": "cookie:web_session"},
+        ]
+        with tempfile.TemporaryDirectory() as out_dir:
+            config = {"output_dir": out_dir}
+            with mock.patch("src.collector.BrowserManager", FakeBrowser), \
+                    mock.patch("src.collector.get_config", return_value=config), \
+                    mock.patch("src.storage.events.get_config", return_value=config), \
+                    mock.patch.object(XhsAdapter, "probe_login", side_effect=probes):
+                run_collection(
+                    count=1, site="xhs", query="AI", keyword_search=True,
+                    tag="xhscheck", speed="fast", controller=ctrl,
+                )
+
+        self.assertEqual(ctrl.final_state, "done")
 
     def test_run_collection_passes_explicit_time_range(self):
         FakeBrowser.instances.clear()

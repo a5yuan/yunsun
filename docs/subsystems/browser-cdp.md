@@ -8,7 +8,7 @@
 
 ## 不变量
 
-- 常规数据读取只用 `Runtime.evaluate`；另有 `Page.bringToFront`（前台化）和 `Input.dispatchMouseEvent`（`native_click`）。不 enable 任何 CDP Domain。
+- 常规数据读取只用 `Runtime.evaluate`；另有 `Page.bringToFront`（前台化）、`Input.dispatchMouseEvent`（`native_click`）和 `Network.getAllCookies`（只读 cookie，用于读页面 JS 看不到的 httpOnly 登录凭证，不需要 `Network.enable`）。不 enable 任何 CDP Domain。
 - `send_cdp` 必须有整体 deadline；每 2 秒切片 `recv` 以响应 `stop_check`。**分片超时不是失败，继续等。**
 - `connect_ws` 成功后 `settimeout(None)`；命令期间临时设置切片超时，`finally` 恢复。
 - `disconnect()` 只关 WebSocket，不关浏览器；`close()` 仅在 `_owns_browser` 时杀进程。

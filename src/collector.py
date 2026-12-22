@@ -136,6 +136,22 @@ def _current_url(browser):
         return ""
 
 
+def _probe_login_settled(adapter, unknown_retries=4, interval=0.5):
+    """探测登录态，并把「读不到」和「明确未登录」分开。
+
+    probe 返回 unknown 通常是页面还在加载 / 跳转（evaluate 撞上执行上下文
+    切换，或 DOM 还没渲染），并不等于未登录。短暂重试几次再下结论，避免
+    已经登录却弹「请扫码登录」。明确的 in / login 立即返回。
+    """
+    probe = adapter.probe_login()
+    for _ in range(unknown_retries):
+        if probe.get("state") != "unknown":
+            return probe
+        time.sleep(interval)
+        probe = adapter.probe_login()
+    return probe
+
+
 def _wait_platform_page(browser, adapter, timeout=5.0):
     """确认启动出来的端口上确实有本平台的页面。
 
@@ -422,17 +438,21 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
         @_trace_span("BE-INTERNAL", "collector.py:_ensure_logged_in", "检测与确认登录状态", scope="collect-start")
         def _ensure_logged_in():
             """检测登录态，未登录则循环等待用户扫码登录，直到确认已登录才返回。"""
-            # ── L3: 先强制导航到平台首页，确保在正确域内再 probe ───────────
-            _dt("L3", "_ensure_logged_in", "pre_nav_home")
-            try:
-                browser.evaluate("location.href=" + json.dumps(adapter.home_url()))
-                _dt("L3", "_ensure_logged_in", "pre_nav_ok")
-            except Exception as exc:
-                _dt("L3", "_ensure_logged_in", "pre_nav_exc", {"exc": str(exc)})
-            time.sleep(1.5)
+            # ── L3: 只有不在平台域内时才导航到平台首页再 probe ──────────────
+            # 已经在平台页面（如小红书笔记详情）时再 location.href 到首页，等于
+            # 主动触发整页重载：1.5s 后 probe 很容易撞上执行上下文切换被读成
+            # unknown，已登录也会弹扫码框。已在平台域内就直接探测。
+            if not adapter.owns_url(_current_url(browser)):
+                _dt("L3", "_ensure_logged_in", "pre_nav_home")
+                try:
+                    browser.evaluate("location.href=" + json.dumps(adapter.home_url()))
+                    _dt("L3", "_ensure_logged_in", "pre_nav_ok")
+                except Exception as exc:
+                    _dt("L3", "_ensure_logged_in", "pre_nav_exc", {"exc": str(exc)})
+                time.sleep(1.5)
 
             _dt("L2", "_ensure_logged_in", "probe_start")
-            probe = adapter.probe_login()
+            probe = _probe_login_settled(adapter)
             state, source = probe["state"], probe["source"]
             _dt("L2", "_ensure_logged_in", "probe_result", {"state": state, "source": source})
 
@@ -496,7 +516,7 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
                     _dt("L3", "_ensure_logged_in", "reload_exc", {"exc": reloaded.get("reason")})
                 time.sleep(2.0)
 
-                probe = adapter.probe_login()
+                probe = _probe_login_settled(adapter)
                 state, source = probe["state"], probe["source"]
                 _dt("L2", "_ensure_logged_in", "reprobe_after_login", {"state": state, "source": source})
                 ctrl.log(f"   [*] 登录态复检: {state} (via {source})")
@@ -528,7 +548,7 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
         _dt("collect-start", "run_collection.page_reuse_check", "match_results", {"matched": matched})
 
         if matched:
-            login = adapter.probe_login()
+            login = _probe_login_settled(adapter)
             login_state, login_src = login["state"], login["source"]
             _dt("collect-start", "run_collection.page_reuse_check", "login_check", {
                 "login_state": login_state,
@@ -618,7 +638,7 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
                         _dt("L3", "run_collection", "login_loop_reload_exc", {"exc": reloaded.get("reason")})
                     time.sleep(2.0)
 
-                    probe = adapter.probe_login()
+                    probe = _probe_login_settled(adapter)
                     state, source = probe["state"], probe["source"]
                     _dt("L2", "run_collection", "reprobe_after_relogin", {"state": state, "source": source})
 

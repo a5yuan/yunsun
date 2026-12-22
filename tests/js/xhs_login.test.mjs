@@ -9,18 +9,60 @@ import { runProbe, JS_DIR } from './run.mjs';
 const PROBE = 'xhs_login.js';
 const XHS = 'https://www.xiaohongshu.com/search_result?keyword=AI&type=51';
 
-test('正常：登录后没有 .login-container 报 in', () => {
-  const result = runProbe(PROBE, { document: makeDocument(), href: XHS });
+test('已登录：页面状态 user.loggedIn=true 报 in / user_state', () => {
+  const result = runProbe(PROBE, {
+    document: makeDocument(),
+    href: XHS,
+    state: { user: { loggedIn: { _rawValue: true } } },
+  });
 
-  assert.deepEqual(result, { state: 'in', source: 'no_login_container' });
+  assert.deepEqual(result, { state: 'in', source: 'user_state' });
 });
 
-test('登录容器存在：报 login / login_container', () => {
+test('已登录：userInfo 有 userId 报 in / user_state', () => {
+  const result = runProbe(PROBE, {
+    document: makeDocument(),
+    href: XHS,
+    state: { user: { userInfo: { _rawValue: { userId: 'abc', guest: false } } } },
+  });
+
+  assert.deepEqual(result, { state: 'in', source: 'user_state' });
+});
+
+test('已登录：侧栏用户入口报 in / sidebar_user', () => {
+  const document = makeDocument([el('li', { className: 'user side-bar-component' })]);
+
+  const result = runProbe(PROBE, { document, href: XHS });
+
+  assert.deepEqual(result, { state: 'in', source: 'sidebar_user' });
+});
+
+test('什么都没看到（还在加载 / 结构变了）报 unknown / no_signal，不瞎猜 in', () => {
+  const result = runProbe(PROBE, { document: makeDocument(), href: XHS });
+
+  assert.deepEqual(result, { state: 'unknown', source: 'no_signal' });
+});
+
+test('登录容器可见：报 login / login_container', () => {
   const document = makeDocument([el('div', { className: 'login-container' })]);
 
   const result = runProbe(PROBE, { document, href: XHS });
 
   assert.deepEqual(result, { state: 'login', source: 'login_container' });
+});
+
+test('登录容器隐藏（残留节点，宽高为 0）：不算未登录', () => {
+  const document = makeDocument([
+    el('div', { className: 'login-container', width: 0, height: 0 }),
+  ]);
+
+  const result = runProbe(PROBE, {
+    document,
+    href: XHS,
+    state: { user: { loggedIn: true } },
+  });
+
+  assert.deepEqual(result, { state: 'in', source: 'user_state' });
 });
 
 test('风控跳转：/website-login 报 login', () => {

@@ -200,21 +200,63 @@ class XhsAdapter:
         except (TypeError, ValueError):
             return {"scrollTop": 0}
 
+    # 登录凭证 cookie（httpOnly，页面 JS 的 document.cookie 读不到，只能走 CDP）。
+    # 实测：登录后才有 web_session / id_token；未登录访客的 cookie 里没有这两个。
+    _SESSION_COOKIES = ("web_session", "id_token")
+
+    def _session_cookie(self) -> str:
+        """读 CDP 全部 cookie：命中小红书登录凭证返回 cookie 名，否则 ""。"""
+        if self.page is None:
+            return ""
+        try:
+            res = self.page.send_cdp("Network.getAllCookies", {}, timeout=5)
+        except StopError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _dt("probe_login", "cookie_exception",
+                {"exc_type": type(exc).__name__, "exc": str(exc)})
+            return ""
+        cookies = (res or {}).get("result", {}).get("cookies") or []
+        for c in cookies:
+            if not isinstance(c, dict):
+                continue
+            if "xiaohongshu.com" not in str(c.get("domain") or ""):
+                continue
+            name = str(c.get("name") or "")
+            if name in self._SESSION_COOKIES and str(c.get("value") or ""):
+                return name
+        return ""
+
     def probe_login(self) -> LoginProbe:
+        """登录态判定：页面证据优先，CDP cookie 兜底。
+
+        DOM 探针在页面还在加载 / 跳转时读不到东西（evaluate 撞上执行上下文
+        切换），以前直接算「未登录」，已登录也会弹扫码框。现在：
+        - 页面明确报 login（登录拦截页 / 可见登录浮层）→ 听页面的（cookie 可能已过期）；
+        - 页面报 in（页面里有登录用户信号）→ in；
+        - 页面报 unknown（加载中 / 没信号）→ 用 CDP 读 httpOnly 的 web_session /
+          id_token：在就是已登录，不弹框；不在才继续当 unknown。
+        """
         if self.page is None:
             return {"state": "unknown", "source": "no_page"}
         try:
             info = _json_value(self.page.get_value(self.page.evaluate(load_js("xhs_login.js"))), {})
-            if isinstance(info, dict):
-                return {
-                    "state": info.get("state") or "unknown",
-                    "source": info.get("source") or "?",
-                }
+            if not isinstance(info, dict):
+                info = {}
+            state = str(info.get("state") or "unknown")
+            source = str(info.get("source") or "?")
         except StopError:
             raise
         except Exception as exc:  # noqa: BLE001
             _dt("probe_login", "exception", {"exc_type": type(exc).__name__, "exc": str(exc)})
-        return {"state": "unknown", "source": "exception"}
+            state, source = "unknown", "exception"
+        if state == "login":
+            return {"state": "login", "source": source}
+        if state != "in":
+            cookie = self._session_cookie()
+            if cookie:
+                return {"state": "in", "source": f"cookie:{cookie}"}
+        return {"state": state, "source": source}
 
     def search_url(self, c: SearchCriteria) -> str:
         """小红书搜索页只认关键词与 type=51（笔记类型）。"""
@@ -290,7 +332,9 @@ class XhsAdapter:
             if jobs:
                 return {"ok": True, "state": "ready", "reason": ""}
         login = self.probe_login()
-        state = "timeout" if login.get("state") == "in" else "login"
+        # 只有明确判定未登录才报 login；unknown（页面还在加载）归 timeout，
+        # 让引擎走「请确认页面状态」而不是误弹扫码登录。
+        state = "login" if login.get("state") == "login" else "timeout"
         return {"ok": False, "state": state, "reason": "results_not_loaded"}
 
     def list_jobs(self) -> ListResult:
