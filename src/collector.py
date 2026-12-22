@@ -44,6 +44,8 @@ STALE_ROUNDS_BEFORE_RELOAD = 2
 MAX_LIST_RELOADS = 2
 # 刷新后只等这么久就比对列表，不再用适配器默认的 14s。
 RELOAD_WAIT_TIMEOUT = 5.0
+# 导航到搜索结果页后等实际落地 URL 匹配检索条件的上限（每次尝试）
+NAV_LAND_TIMEOUT = 5.0
 # 在线状态批量预取一次最多带多少张卡片：覆盖常见的一页 40 张，
 # 让整页只留一次 evaluate 往返；再大收益有限，反而让单次注入变重。
 BATCH_PROBE_SIZE = 40
@@ -267,6 +269,29 @@ def _apply_search_filters(adapter, criteria, ctrl):
     return res
 
 
+def _wait_page_loaded(browser, timeout=10.0):
+    """等当前页面文档加载完成（新启动的浏览器 start_url 可能还在路上）。
+
+    刚启动时 /json 里已经有 URL，但文档还在加载：此时 location.href 跳转会被
+    初始导航覆盖（2026-12-22 实测：设完 URL 变 about:blank，随后又回到
+    /explore），搜索页打不开，读到的其实是首页信息流。
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            raw = browser.get_value(browser.evaluate("document.readyState"))
+        except StopError:
+            raise
+        except Exception:
+            raw = None  # 文档切换中，下一轮再看
+        if raw == "complete":
+            return True
+        if not isinstance(raw, str):
+            return False  # 读不到状态（假实现）：不等
+        time.sleep(0.3)
+    return False
+
+
 @_trace_span("BE-INTERNAL", "collector.py:_goto_search", "执行搜索结果页导航", scope="collect-start")
 def _goto_search(browser, adapter, criteria, ctrl):
     """按检索条件导航到搜索结果页，并等待列表。返回 Ready 字典。"""
@@ -276,24 +301,55 @@ def _goto_search(browser, adapter, criteria, ctrl):
     ctrl.log(f"    导航至: {url}")
     # [H3] 记录导航开始
     _dt("H3", "_goto_search", "nav_start", {"url": url})
-    try:
-        # [H3] 记录 evaluate 发送
-        _dt("H3", "_goto_search", "eval_send", {"expr": f"location.href={url[:40]}..."})
-        browser.evaluate("location.href=" + json.dumps(url))
-        # [H3] 记录 evaluate 正常返回
-        _dt("H3", "_goto_search", "eval_ok")
-    except Exception as exc:
-        # [H3] 记录异常（超时被误判为 login 的关键证据）
-        _dt("H3", "_goto_search", "eval_exception", {"exc_type": type(exc).__name__, "exc": str(exc)})
-        ctrl.log(f"    [!] 导航指令发送失败（页面可能已切换）: {exc}")
-        return {"ok": False, "state": "login", "reason": "navigation_failed"}
-    # 给页面一点跳转时间，再确认实际落地的 URL，便于发现"没跳成功"
-    time.sleep(1.0)
-    landed = _current_url(browser)
+    landed = ""
+    for attempt in range(1, 4):
+        try:
+            # [H3] 记录 evaluate 发送
+            _dt("H3", "_goto_search", "eval_send",
+                {"expr": f"location.href={url[:40]}...", "attempt": attempt})
+            browser.evaluate("location.href=" + json.dumps(url))
+            # [H3] 记录 evaluate 正常返回
+            _dt("H3", "_goto_search", "eval_ok")
+        except Exception as exc:
+            # [H3] 记录异常（超时被误判为 login 的关键证据）
+            _dt("H3", "_goto_search", "eval_exception",
+                {"exc_type": type(exc).__name__, "exc": str(exc)})
+            ctrl.log(f"    [!] 导航指令发送失败（页面可能已切换）: {exc}")
+            return {"ok": False, "state": "login", "reason": "navigation_failed"}
+        # 等实际落地成目标搜索页：页面还在加载时这次赋值可能被初始导航覆盖，
+        # 所以要确认 URL 真的匹配检索条件，而不只是「发过跳转指令」。
+        deadline = time.time() + NAV_LAND_TIMEOUT
+        while time.time() < deadline:
+            time.sleep(0.5)
+            landed = _current_url(browser)
+            if landed and adapter.matches_criteria(landed, criteria):
+                break
+        if landed and adapter.matches_criteria(landed, criteria):
+            break
+        if attempt < 3:
+            ctrl.log(f"    [!] 未跳到搜索结果页（当前: {(landed or '?')[:60]}），重试导航 ...")
+            _dt("H3", "_goto_search", "nav_retry",
+                {"attempt": attempt, "landed": (landed or "")[:100]})
+    matched = bool(landed and adapter.matches_criteria(landed, criteria))
     if landed:
         # [H3] 记录实际落地的 URL（判断跳转是否成功）
-        _dt("H3", "_goto_search", "landed_url", {"landed": landed[:100], "matches_query": query in landed})
+        _dt("H3", "_goto_search", "landed_url", {"landed": landed[:100], "matches_query": query in landed,
+                                                 "matched": matched})
         ctrl.log(f"    当前页面: {landed[:80]}")
+    if not matched:
+        # 3 次都没落到目标搜索页：不能把当前页（可能是首页信息流）当成搜索结果读。
+        ctrl.log("    [!] 页面始终没有进入搜索结果页")
+        _dt("H3", "_goto_search", "nav_not_landed", {"landed": (landed or "")[:100]})
+        try:
+            probe = adapter.probe_login()
+        except StopError:
+            raise
+        except Exception:
+            probe = {}
+        state = "login" if isinstance(probe, dict) and probe.get("state") == "login" else "timeout"
+        ready = {"ok": False, "state": state, "reason": "navigation_not_landed"}
+        _dt("H3", "_goto_search", "wait_search_done", {"status": ready.get("state")})
+        return ready
     ready = adapter.wait_results()
     # [H2/H3] 记录最终状态
     _dt("H3", "_goto_search", "wait_search_done", {"status": ready.get("state")})
@@ -468,6 +524,10 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
         _record_collect()
         return
     ctrl.log("   [+] WebSocket 已连接 (调试通道激活)")
+    # 新启动的浏览器页面文档可能还在加载：先等加载完再探测/导航，否则
+    # location.href 跳转会被初始导航覆盖（搜索页打不开，读到首页信息流）。
+    if not _wait_page_loaded(browser):
+        _dt("H1", "run_collection", "page_not_loaded_yet", {})
 
     # ===== Step 2.5: 登录态检测 → 导航 → 等待结果（仅关键词路线）=====
     # L1: Browser/CDP | L2: Login | L3: Navigation | L4: SearchReady | L5: CollectionLoop

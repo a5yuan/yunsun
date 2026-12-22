@@ -732,6 +732,110 @@ class TestCollectorReloadWait(unittest.TestCase):
         self.assertGreaterEqual(slept.call_count, 3)
 
 
+class TestGotoSearchLanding(unittest.TestCase):
+    """导航必须确认实际落地成搜索页：页面还在加载时跳转会被初始导航覆盖。"""
+
+    def _make(self, land_after):
+        class _Browser:
+            def __init__(self):
+                self.url = "https://www.xiaohongshu.com/explore"
+                self.navs = 0
+
+            def evaluate(self, expr, await_promise=False, timeout=30):
+                if expr == "location.href":
+                    return self.url
+                if expr.startswith("location.href="):
+                    self.navs += 1
+                    if land_after and self.navs >= land_after:
+                        self.url = json.loads(expr.split("=", 1)[1])
+                    return None
+                return None
+
+            def get_value(self, r):
+                return r
+
+        class _Adapter:
+            def __init__(self):
+                self.wait_calls = 0
+
+            def search_url(self, c):
+                return "https://www.xiaohongshu.com/search_result?keyword=" + c["query"] + "&type=51"
+
+            def matches_criteria(self, url, c):
+                return "/search_result" in url and c["query"] in url
+
+            def wait_results(self, timeout=14.0):
+                self.wait_calls += 1
+                return {"ok": True, "state": "ready", "reason": ""}
+
+            def probe_login(self):
+                return {"state": "in", "source": "test"}
+
+        class _Ctrl:
+            def log(self, *a, **k):
+                pass
+
+        return _Browser(), _Adapter(), _Ctrl()
+
+    def test_nav_retries_until_landed(self):
+        from src.collector import _goto_search
+
+        browser, adapter, ctrl = self._make(land_after=2)
+        with mock.patch("src.collector.time.sleep"), \
+                mock.patch("src.collector.NAV_LAND_TIMEOUT", 0.05):
+            ready = _goto_search(browser, adapter, {"query": "AI"}, ctrl)
+
+        self.assertEqual(ready["state"], "ready")
+        self.assertEqual(browser.navs, 2)
+        self.assertEqual(adapter.wait_calls, 1)
+
+    def test_nav_never_lands_does_not_read_current_page(self):
+        from src.collector import _goto_search
+
+        browser, adapter, ctrl = self._make(land_after=None)
+        with mock.patch("src.collector.time.sleep"), \
+                mock.patch("src.collector.NAV_LAND_TIMEOUT", 0.05):
+            ready = _goto_search(browser, adapter, {"query": "AI"}, ctrl)
+
+        self.assertFalse(ready["ok"])
+        self.assertEqual(ready["reason"], "navigation_not_landed")
+        self.assertEqual(ready["state"], "timeout")
+        self.assertEqual(adapter.wait_calls, 0)
+        self.assertEqual(browser.navs, 3)
+
+
+class TestWaitPageLoaded(unittest.TestCase):
+    def test_waits_until_complete(self):
+        from src.collector import _wait_page_loaded
+
+        states = iter(["loading", "interactive", "complete"])
+
+        class _B:
+            def evaluate(self, expr, await_promise=False, timeout=30):
+                return next(states)
+
+            def get_value(self, r):
+                return r
+
+        with mock.patch("src.collector.time.sleep"):
+            self.assertTrue(_wait_page_loaded(_B(), timeout=5))
+        self.assertEqual(list(states), [])
+
+    def test_unreadable_state_returns_immediately(self):
+        from src.collector import _wait_page_loaded
+
+        class _B:
+            def evaluate(self, expr, await_promise=False, timeout=30):
+                return None
+
+            def get_value(self, r):
+                return r
+
+        with mock.patch("src.collector.time.sleep") as slept:
+            self.assertFalse(_wait_page_loaded(_B(), timeout=5))
+        self.assertEqual(slept.call_count, 0)
+
+
 class TestXhsWaitResultsLoginState(unittest.TestCase):
     def _wait(self, page):
         with mock.patch("src.adapters.xhs.time.sleep"):
