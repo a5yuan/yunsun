@@ -55,10 +55,12 @@ class TrayIcon:
         on_pause=None,
         status_provider=None,
         title: str = APP_TITLE,
+        on_restart=None,
     ):
         self._on_open = on_open
         self._on_quit = on_quit
         self._on_pause = on_pause
+        self._on_restart = on_restart
         self._status_provider = status_provider
         self._title = title
         self._icon = None
@@ -93,7 +95,11 @@ class TrayIcon:
         return "查看并恢复" if self.status()["paused"] else "全部暂停"
 
     def menu_labels(self) -> list[str]:
-        return ["打开工作台", self.pause_label(), "彻底退出"]
+        labels = ["打开工作台", self.pause_label()]
+        if self._on_restart is not None:
+            labels.append("重启")
+        labels.append("彻底退出")
+        return labels
 
     def refresh(self) -> None:
         """状态变化后刷新 tooltip；菜单文字在打开时按 pause_label 重算。"""
@@ -114,16 +120,19 @@ class TrayIcon:
 
         pause_available = self._on_pause is not None
         try:
-            menu = pystray.Menu(
+            items = [
                 pystray.MenuItem("打开工作台", self._handle_open, default=True),
                 pystray.MenuItem(
                     lambda item: self.pause_label(),
                     self._handle_pause,
                     enabled=pause_available,
                 ),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("彻底退出", self._handle_quit),
-            )
+            ]
+            if self._on_restart is not None:
+                items.append(pystray.MenuItem("重启", self._handle_restart))
+            items.append(pystray.Menu.SEPARATOR)
+            items.append(pystray.MenuItem("彻底退出", self._handle_quit))
+            menu = pystray.Menu(*items)
             self._icon = pystray.Icon(
                 "yunsun", _load_icon_image(), self.tooltip(), menu
             )
@@ -170,6 +179,14 @@ class TrayIcon:
             self.refresh()
         except Exception as exc:  # noqa: BLE001 - 同上
             print(f"[tray] 切换暂停失败: {exc}")
+
+    def _handle_restart(self, *_args) -> None:
+        if self._on_restart is None:
+            return
+        try:
+            self._on_restart()
+        except Exception as exc:  # noqa: BLE001 - 同上
+            print(f"[tray] 重启失败: {exc}")
 
     def _handle_quit(self, *_args) -> None:
         try:

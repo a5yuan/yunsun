@@ -657,6 +657,49 @@ def _set_app_user_model_id():
         pass
 
 
+def _wait_pid_exit(pid: int, timeout: float = 20.0) -> None:
+    """等指定进程退出（托盘「重启」用：新实例等旧实例释放单实例锁再继续）。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return
+    if pid <= 0:
+        return
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            handle = kernel32.OpenProcess(0x00100000, 0, pid)  # SYNCHRONIZE
+            if not handle:
+                return  # 旧进程已不在：直接继续
+            try:
+                kernel32.WaitForSingleObject(handle, int(timeout * 1000))
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+        return
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return
+        time.sleep(0.2)
+
+
+def _relaunch_command(delay_pid: int) -> list[str]:
+    """重建重启命令：源码模式带 run_gui.py 路径，打包模式直接 exe。"""
+    if getattr(sys, "frozen", False):
+        base = [sys.executable]
+    else:
+        base = [sys.executable, os.path.abspath(sys.argv[0])]
+    return base + list(sys.argv[1:]) + ["--relaunch-after", str(int(delay_pid))]
+
+
 def _main_impl():
     _set_app_user_model_id()
     parser = argparse.ArgumentParser(description="云隼 GUI")
@@ -668,7 +711,13 @@ def _main_impl():
     parser.add_argument("--no-window", action="store_true", help="不打开桌面客户端窗口（纯服务器模式）")
     parser.add_argument("--no-open", action="store_true", help="同 --no-window，不自动打开桌面客户端窗口")
     parser.add_argument("--no-gui", action="store_true", help="同 --no-window，不自动打开桌面客户端窗口")
+    parser.add_argument("--relaunch-after", type=int, default=0,
+                        help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.relaunch_after:
+        # 托盘「重启」拉起的新进程：先等旧进程退出、释放单实例锁，再正常启动。
+        _wait_pid_exit(args.relaunch_after)
 
     if args.stop:
         _stop_all()
@@ -948,6 +997,37 @@ def _main_impl():
         except Exception:
             pass
 
+    def _restart_app():
+        """托盘「重启」：先拉起一个等旧进程退出后再启动的新实例，再正常退出自己。
+
+        单实例锁在旧进程里，直接启动新实例会立即退出，所以新进程带
+        ``--relaunch-after <旧PID>`` 等锁释放。启动失败就只提示、不退出。
+        """
+        if state["exiting"]:
+            return
+        try:
+            cmd = _relaunch_command(os.getpid())
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+            subprocess.Popen(
+                cmd,
+                cwd=os.path.dirname(os.path.abspath(sys.argv[0])) or None,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+        except Exception as exc:  # noqa: BLE001 - 拉不起新实例时不能把当前应用也关了
+            print(f"[restart] 启动新实例失败: {exc}")
+            tray = state["tray"]
+            if tray is not None:
+                tray.notify("重启失败，请手动退出后重新打开")
+            return
+        print("[*] 正在重启云隼 ...")
+        _quit_app()
+
     def _open_window():
         if state["minimized"]:
             try:
@@ -1042,6 +1122,7 @@ def _main_impl():
             on_open=_open_window,
             on_quit=_quit_app,
             on_pause=_toggle_pause,
+            on_restart=_restart_app,
             status_provider=_tray_status,
         )
         if tray.start():

@@ -669,6 +669,7 @@ const trayMenuPreview = computed(() => {
       label: paused ? "查看并恢复" : "全部暂停",
       hint: paused ? "打开工作台展示暂停范围" : "暂停后新的外部动作不会启动",
     },
+    { label: "重启", hint: "退出后自动拉起新实例，更新代码/配置后生效" },
     { label: "彻底退出", hint: "走停止流程，最多等十秒" },
   ];
 });

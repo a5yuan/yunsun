@@ -364,6 +364,19 @@ class FakeTrayTest(unittest.TestCase):
         state["paused"] = True
         self.assertEqual(tray.menu_labels()[1], "查看并恢复")
 
+    def test_restart_item_appears_only_with_handler(self):
+        calls = []
+        tray = TrayIcon(
+            on_open=lambda: None,
+            on_quit=lambda: None,
+            on_pause=lambda: None,
+            on_restart=lambda: calls.append("restart"),
+        )
+        self.assertEqual(tray.menu_labels(),
+                         ["打开工作台", "全部暂停", "重启", "彻底退出"])
+        tray._handle_restart()
+        self.assertEqual(calls, ["restart"])
+
     def test_status_provider_failure_degrades_to_zero(self):
         def boom():
             raise RuntimeError("no db")
@@ -537,6 +550,48 @@ class CloseBridgeTest(unittest.TestCase):
         api._window_action = bridge.window_action
         self.assertEqual(api.window_action("hide")["action"], "hide")
         self.assertEqual(window.hide_calls, 2)
+
+
+class RelaunchHelpersTest(unittest.TestCase):
+    """托盘「重启」：新实例带 --relaunch-after 等旧进程释放单实例锁。"""
+
+    def test_relaunch_command_keeps_args_and_waits_for_old_pid(self):
+        import sys
+
+        from run_gui import _relaunch_command
+
+        with mock.patch.object(sys, "argv", ["run_gui.py", "--no-window"]):
+            cmd = _relaunch_command(4321)
+        self.assertEqual(cmd[-2:], ["--relaunch-after", "4321"])
+        self.assertIn("--no-window", cmd)
+        self.assertTrue(cmd[0])
+
+    def test_wait_pid_exit_waits_until_process_ends(self):
+        import subprocess
+        import sys
+        import time
+
+        from run_gui import _wait_pid_exit
+
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.6)"])
+        try:
+            t0 = time.time()
+            _wait_pid_exit(proc.pid, timeout=10)
+            self.assertGreaterEqual(time.time() - t0, 0.2)
+            self.assertIsNotNone(proc.poll())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_wait_pid_exit_returns_for_dead_pid(self):
+        import time
+
+        from run_gui import _wait_pid_exit
+
+        t0 = time.time()
+        _wait_pid_exit(999999999, timeout=5)
+        self.assertLess(time.time() - t0, 2)
 
 
 if __name__ == "__main__":

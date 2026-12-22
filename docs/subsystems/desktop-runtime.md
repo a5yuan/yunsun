@@ -16,7 +16,11 @@
   `window.__bossRequestClose()`，原生三选只做 JS 不可用时的兜底；
   同时暴露 `window_action(action)` 与 `quit_app()`；托盘菜单与 tooltip 的接线。
 - `src/tray.py`：菜单「打开工作台 / 全部暂停（已暂停时→查看并恢复）/
-  彻底退出」，tooltip 只放运行数与待确认数。
+  重启 / 彻底退出」，tooltip 只放运行数与待确认数。
+- 托盘「重启」：`run_gui._restart_app` 先以 `--relaunch-after <旧PID>` 拉起
+  新实例（`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`，继承原启动参数），
+  再走正常退出释放单实例锁；新实例在 `_main_impl` 里先 `_wait_pid_exit`
+  等旧进程退出再 `SingleInstance().acquire()`。拉新实例失败只通知不退出。
 - `src/config.py`：`load_close_behavior` / `save_close_behavior`，写
   `config.yaml` 的 `desktop.close_behavior`。
 
