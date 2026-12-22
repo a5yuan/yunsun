@@ -93,6 +93,7 @@ src.collector → server.tracer（仅函数内延迟 import）
 - **CDP 分片超时**：`send_cdp` 每 2 秒 `recv` 一次以便响应停止；分片超时异常必须吞掉继续等，否则采集线程崩溃（55e1d30）。
 - **页面复用判断**：只有 query / city / salary / jobType / degree / experience 六项全部匹配且已登录，才跳过重载；少一项就会重新导航。改筛选参数时同步改 `BossAdapter.matches_criteria`。
 - **导航中被销毁的 target**：登录重定向时 `evaluate` 可能抛异常，`_goto_search` 把异常当作 `login` 处理，触发重新登录流程。
+- **页面还在加载时跳转会被覆盖**：新启动的 Edge 文档仍在加载 `/explore` 时立刻 `location.href` 跳转搜索页，URL 会先变 `about:blank` 再被初始导航盖回 `/explore`（2026-12-22 实测）——搜索页没打开、也点不到筛选按钮，引擎把首页推荐流当搜索结果读。修复：连接 WebSocket 后 `_wait_page_loaded` 等 `document.readyState=complete` 再探测/导航；`_goto_search` 每次导航后轮询落地 URL 是否 `matches_criteria`，不匹配重试最多 3 次（`NAV_LAND_TIMEOUT=5s`），仍不匹配按导航失败返回（`probe_login` 分 login/timeout），不再读当前页。
 - **`scroll_list` 故意不 await Promise**：滚动 JS 内部发异步 XHR，等 Promise 会在网络慢时卡住 CDP。
 - **查重口径是 title + company + 区域**：列表阶段用 `areaDistrict`，详情阶段从 `location` 取区域（BOSS 的 `locationName` 是空格分隔的「深圳 南山区 科技园」，智联是「北京·朝阳区」—— `_job_area` 两种分隔符都认，只认「·」会让 BOSS 的区域去重永远失效）；两边都取不到区域时回退旧口径（视为重复）。列表卡片自带 `encryptJobId` 后，点击前先用它精确查重一次；详情拿到 `encryptJobId` 后再查一次。**查重同时比对同目录其他日期的 `jobs_*.json`**（只读、坏文件跳过）：之前只比当天文件，跨天重复的旧岗位（已投过的笔记）会反复被采进来。
 - **手动路线**：`keyword_search=False` 时不会自动导航，依赖用户先在浏览器里搜索 / 滚动。
