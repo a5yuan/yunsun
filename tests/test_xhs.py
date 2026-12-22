@@ -649,6 +649,89 @@ class TestCollectorLoginProbeSettling(unittest.TestCase):
         self.assertEqual(adapter.calls, 1)
 
 
+class TestCollectorReloadWait(unittest.TestCase):
+    """刷新后必须等新文档替换旧文档：否则 wait_results 读到旧列表/旧筛选状态。"""
+
+    def test_reload_waits_until_new_document_complete(self):
+        from src.collector import _reload_and_wait
+
+        states = iter(["old", "loading", "done"])
+
+        class _Browser:
+            def evaluate(self, expr):
+                if expr.startswith("window.__almaReloadMarker"):
+                    return None
+                return next(states)
+
+            def get_value(self, r):
+                return r
+
+        class _Adapter:
+            def __init__(self):
+                self.reloads = 0
+
+            def reload(self):
+                self.reloads += 1
+                return {"ok": True, "reason": ""}
+
+        adapter = _Adapter()
+        with mock.patch("src.collector.time.sleep") as slept:
+            res = _reload_and_wait(adapter, _Browser())
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(adapter.reloads, 1)
+        self.assertGreaterEqual(slept.call_count, 3)
+
+    def test_reload_returns_immediately_when_state_unreadable(self):
+        from src.collector import _reload_and_wait
+
+        class _Browser:
+            def evaluate(self, expr):
+                return None
+
+            def get_value(self, r):
+                return r
+
+        class _Adapter:
+            def reload(self):
+                return {"ok": True, "reason": ""}
+
+        with mock.patch("src.collector.time.sleep") as slept:
+            res = _reload_and_wait(_Adapter(), _Browser())
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(slept.call_count, 1)
+
+    def test_reload_context_destroyed_keeps_waiting(self):
+        """文档切换中 evaluate 会抛异常：不能当成「刷新结束」，继续等到 done。"""
+        from src.collector import _reload_and_wait
+
+        seq = [RuntimeError("Execution context was destroyed"), "loading", "done"]
+
+        class _Browser:
+            def evaluate(self, expr):
+                if expr.startswith("window.__almaReloadMarker"):
+                    return None
+                nxt = seq.pop(0)
+                if isinstance(nxt, Exception):
+                    raise nxt
+                return nxt
+
+            def get_value(self, r):
+                return r
+
+        class _Adapter:
+            def reload(self):
+                return {"ok": True, "reason": ""}
+
+        with mock.patch("src.collector.time.sleep") as slept:
+            res = _reload_and_wait(_Adapter(), _Browser())
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(seq, [])
+        self.assertGreaterEqual(slept.call_count, 3)
+
+
 class TestXhsWaitResultsLoginState(unittest.TestCase):
     def _wait(self, page):
         with mock.patch("src.adapters.xhs.time.sleep"):

@@ -136,6 +136,46 @@ def _current_url(browser):
         return ""
 
 
+_RELOAD_STATE_JS = (
+    "(() => { try {"
+    " if (window.__almaReloadMarker) return 'old';"
+    " return document.readyState === 'complete' ? 'done' : 'loading';"
+    "} catch (e) { return 'old'; } })()"
+)
+
+
+def _reload_and_wait(adapter, browser, timeout=8.0):
+    """刷新页面并等新文档替换旧文档后再返回。
+
+    location.reload() 是异步的：立刻返回时旧 DOM 还在，紧跟着的 wait_results /
+    list_jobs 会读到旧列表和旧筛选状态。刷新后页面筛选会被重置回「不限」，而旧
+    DOM 上筛选还显示「一天内」—— 引擎以为筛选有效，实际接下来读的是不限列表，
+    旧笔记就被当新数据采进来了（2026-12-22 实测）。
+    """
+    try:
+        browser.evaluate("window.__almaReloadMarker = 1")
+    except StopError:
+        raise
+    except Exception:
+        pass
+    res = adapter.reload()
+    if not res.get("ok"):
+        return res
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(0.3)
+        try:
+            state = browser.get_value(browser.evaluate(_RELOAD_STATE_JS))
+        except StopError:
+            raise
+        except Exception:
+            continue  # 文档切换中执行上下文可能暂时读不到，等下一轮
+        if state in ("old", "loading"):
+            continue
+        break  # done，或假页面读不到状态：不再等
+    return res
+
+
 def _probe_login_settled(adapter, unknown_retries=4, interval=0.5):
     """探测登录态，并把「读不到」和「明确未登录」分开。
 
@@ -509,12 +549,12 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
 
                 # ── L2b: 强制刷新页面后再检测（避免旧 DOM 导致 probe 误判）────
                 _dt("L3", "_ensure_logged_in", "reload_before_probe")
-                reloaded = adapter.reload()
+                reloaded = _reload_and_wait(adapter, browser)
                 if reloaded.get("ok"):
                     _dt("L3", "_ensure_logged_in", "reload_ok")
                 else:
                     _dt("L3", "_ensure_logged_in", "reload_exc", {"exc": reloaded.get("reason")})
-                time.sleep(2.0)
+                time.sleep(1.0)
 
                 probe = _probe_login_settled(adapter)
                 state, source = probe["state"], probe["source"]
@@ -631,12 +671,12 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
 
                     # ── L3b: 强制刷新后再 probe ───────────────────────────────
                     _dt("L3", "run_collection", "login_loop_reload_before_probe")
-                    reloaded = adapter.reload()
+                    reloaded = _reload_and_wait(adapter, browser)
                     if reloaded.get("ok"):
                         _dt("L3", "run_collection", "login_loop_reload_ok")
                     else:
                         _dt("L3", "run_collection", "login_loop_reload_exc", {"exc": reloaded.get("reason")})
-                    time.sleep(2.0)
+                    time.sleep(1.0)
 
                     probe = _probe_login_settled(adapter)
                     state, source = probe["state"], probe["source"]
@@ -1024,7 +1064,7 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
             pre_fp = _list_fingerprint(jobs)
             reloads += 1
             _t0 = time.perf_counter()
-            reloaded = adapter.reload()
+            reloaded = _reload_and_wait(adapter, browser)
             if not reloaded.get("ok"):
                 reload_failed = True
                 ctrl.log(f"   [!] 刷新列表失败: {reloaded.get('reason') or '未知原因'}")
