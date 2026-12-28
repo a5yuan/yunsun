@@ -117,6 +117,9 @@ class LLMClient:
         # kind 区分这次调用是筛选还是生成招呼语。由调用方设置。
         self.platform = platform
         self.kind = kind
+        # 上一次响应的 finish_reason：推理型模型把 max_tokens 花光时会返回
+        # "length"（正文被截断或为空），chat_json 靠它决定要不要加预算重试。
+        self.last_finish_reason = ""
 
     @classmethod
     def from_config(cls) -> "LLMClient":
@@ -141,6 +144,7 @@ class LLMClient:
         """
         last = ""
         for attempt in range(self.max_retries + 1):
+            self.last_finish_reason = ""
             started = time.perf_counter()
             try:
                 with _llm_semaphore():
@@ -174,7 +178,9 @@ class LLMClient:
 
             data = resp.json()
             self._record_call(data, time.perf_counter() - started, True)
-            return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            choice = (data.get("choices") or [{}])[0] or {}
+            self.last_finish_reason = choice.get("finish_reason") or ""
+            return (choice.get("message") or {}).get("content") or ""
         raise RateLimitError(f"模型服务暂时不可用（已重试 {self.max_retries} 次）: {last}")
 
     def _record_call(self, data, elapsed: float, ok: bool) -> None:
@@ -214,5 +220,26 @@ class LLMClient:
                     raise
         return self._post(payload)
 
+    # 被截断加预算重试时的封顶：再大就是在烧钱，不如让用户把 JD 调短。
+    _MAX_JSON_TOKENS = 4096
+
     def chat_json(self, messages: list, max_tokens: int = 1200) -> dict:
-        return extract_json(self.chat(messages, max_tokens=max_tokens, json_mode=True))
+        """要一个 JSON 对象。
+
+        推理型模型（deepseek 的 reasoning 系等）会把「思考」也计入
+        max_tokens：预算给小了，思考吃完全部额度 → 正文为空（模型返回为空）；
+        吃了一半 → 正文写了一半就被截断（JSON 括号没闭合）。
+        这两种响应的 finish_reason 都是 ``"length"`` —— 此时把预算加到 3 倍
+        再要一次。不是被截断的失败（模型真答了非 JSON 之类）不重试。
+        """
+        text = self.chat(messages, max_tokens=max_tokens, json_mode=True)
+        try:
+            return extract_json(text)
+        except LLMError:
+            if self.last_finish_reason != "length":
+                raise
+            bigger = min(max_tokens * 3, self._MAX_JSON_TOKENS)
+            if bigger <= max_tokens:
+                raise
+            text = self.chat(messages, max_tokens=bigger, json_mode=True)
+            return extract_json(text)

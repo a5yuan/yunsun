@@ -84,7 +84,7 @@ def analyze_job(client, job: dict, resume_text: str, channel: str | None = None)
     data = client.chat_json([
         {"role": "system", "content": system},
         {"role": "user", "content": user},
-    ], max_tokens=900)
+    ], max_tokens=2600)
 
     score = data.get("score")
     verdict = data.get("verdict")
@@ -142,7 +142,9 @@ def screen_jobs(client, jobs: list, resume_for, limit: int | None = None,
                     else:
                         on_event(f"[{done}/{len(targets)}] {data['score']:>3} 分 "
                                  f"{data['verdict']:<5} [{data.get('resume', '')[:6]}] {title}")
-                results[idx] = {**(data or _blank_result(f"模型调用失败: {err}"))}
+                results[idx] = (data if data is not None
+                                else {**_blank_result(f"模型调用失败: {err}"),
+                                      "model_error": True})
         except (AuthError, RateLimitError):
             # 剩下的没跑的别再发请求，省得白等一轮
             for f in futures:

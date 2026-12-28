@@ -146,14 +146,16 @@ def _cache_hit(old: dict, source_path: str, resume_hash: str,
 
 
 def _split_cached(items: list):
-    """旧计划拆两份：执行记录全量保留，模型判定只复用非预筛的。
+    """旧计划拆两份：执行记录全量保留，模型判定只复用真判过的。
 
-    预筛结果不是模型判断，规则调整后必须重判；但 dispatch 记录要留着，
-    否则规则放宽后重新变成 planned 的岗位可能被重复联系。
+    预筛结果不是模型判断，规则调整后必须重判；模型调用失败（``model_error``）
+    更不是判断——模型/预算一变（比如推理模型把 max_tokens 吃光）就该重算。
+    但 dispatch 记录要留着，否则规则放宽后重新变成 planned 的岗位可能被重复联系。
     """
     old_by_eid = {it.get("encrypt_job_id"): it for it in items if it.get("encrypt_job_id")}
     cached = {eid: it for eid, it in old_by_eid.items()
-              if it.get("verdict") and not it.get("excluded_by")}
+              if it.get("verdict") and not it.get("excluded_by")
+              and not it.get("model_error")}
     return old_by_eid, cached
 
 
