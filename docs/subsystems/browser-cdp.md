@@ -47,7 +47,14 @@ src.adapters.boss / src.utils.chat_input / src.ai.dispatch → src.focus_lock
 - **2 秒切片异常**：`WebSocketTimeoutException` 必须与整体 deadline 区分（55e1d30）。
 - **标签页归属与评分都在适配器**：`BossAdapter.owns_url` 过滤 zhipin 页面，`pick_target` 再打分（`/web/geek/` +5、`jobs` +2、登录页 −8）；`BrowserManager.list_pages` 只做 `/json` 拉取，不认任何平台。新增页面类型时更新评分，否则可能连到登录页。
 - **启动后的端口校验**：`launch` 用 `/json/version` 确认端口活着，collector 再用 `owns_url` + `webSocketDebuggerUrl` 确认有本平台页面；没有就关掉进程退出，不带着错误端口继续。
-- **`bring_to_front` 双保险**：CDP `Page.bringToFront` 在部分窗口管理器无效，补 Win32 `SetForegroundWindow`；最大化窗口不能调 `SW_RESTORE`。
+- **`bring_to_front` 双保险，且以「真到前台」为准**：CDP `Page.bringToFront` 对被遮住的窗口不生效，补 Win32
+  `focus_chrome_window`：判据是 `GetForegroundWindow() == hwnd`，`SetForegroundWindow` 受 Windows 前台锁定
+  会**静默失败**，这时走「`SW_MINIMIZE` → `SW_RESTORE`」让系统激活该窗口（实测唯一稳定生效）。返回值就是
+  是否真的在前台，调用方要认这个返回值。最大化窗口不能直接调 `SW_RESTORE`（会缩回启动尺寸）。
+- **窗口被挡住时 CDP 点击会被丢掉**：页面 `document.visibilityState === 'hidden'` 时
+  `Input.dispatchMouseEvent` 直接不送达（页面收不到 click，**没有任何报错**），现象就是「点了没反应」。
+  所以凡「合成点击 + 假设生效」的流程都必须验证**效果**（URL/状态变了没），不能拿下游症状当失败原因。
+  `native_click` 的 `mousePressed` 要带 `buttons: 1`（鼠标键位掩码），否则 pointer 事件里 `e.buttons` 是 0。
 - **`get_value` 会自动 `json.loads` 字符串**：JS 返回值是 JSON 字符串时，调用方拿到的是 dict，不要再 `json.loads` 一次。
 
 ## 测试方式

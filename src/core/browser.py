@@ -242,7 +242,13 @@ class BrowserManager:
                 pass
 
     def native_click(self, x, y):
-        """通过 CDP Input domain 发送设备级鼠标事件"""
+        """通过 CDP Input domain 发送设备级鼠标事件。
+
+        `buttons`（按下的键位掩码）必须带上：缺了它 pointer 事件里的
+        `e.buttons` 是 0，页面按「鼠标键没按下」处理，click 可能整个不触发。
+        页面被遮挡（visibilityState=hidden）时 CDP 会丢弃这些事件、也不报错，
+        调用方必须自己确认效果（见 src/ai/dispatch.py 的 wait_chat_page）。
+        """
         self.send_cdp("Input.dispatchMouseEvent", {
             "type": "mouseMoved",
             "x": x, "y": y
@@ -252,6 +258,7 @@ class BrowserManager:
             "type": "mousePressed",
             "x": x, "y": y,
             "button": "left",
+            "buttons": 1,
             "clickCount": 1
         })
         time.sleep(random.uniform(0.01, 0.08))
@@ -259,30 +266,32 @@ class BrowserManager:
             "type": "mouseReleased",
             "x": x, "y": y,
             "button": "left",
+            "buttons": 0,
             "clickCount": 1
         })
 
     def bring_to_front(self, platform: str | None = None):
-        """把本平台标签页所在窗口切到前台。
+        """把本平台标签页所在窗口切到前台，返回「窗口是否真的到了前台」。
 
         hints 跟着平台走：多平台并行时，小红书跑着去抢 BOSS 的窗口，会让
         后续坐标点击落到另一个平台的页面上。找不到匹配窗口时什么都不做，
         绝不 fallback 到「随便抢一个」。
+
+        返回值以 Win32 的 `GetForegroundWindow() == hwnd` 为准：CDP
+        `Page.bringToFront` 对被别的窗口挡住的窗口不生效（实测返回成功，
+        页面仍是 hidden），只看它会把「其实没到前台」当成功。
         """
-        ok = False
         try:
             self.send_cdp("Page.bringToFront", {}, timeout=5)
-            ok = True
         except Exception:
             pass
-        # CDP 在部分窗口管理器下不生效，补一次 Win32 兜底
+        # CDP 在部分窗口管理器下不生效，补一次 Win32 兜底（带最小化→还原）
         try:
             from src.utils.window import focus_chrome_window, window_hints
             name = platform or self.config.get("platform")
-            focus_chrome_window(window_hints(name))
+            return bool(focus_chrome_window(window_hints(name)))
         except Exception:
-            pass
-        return ok
+            return False
 
     def get_value(self, result):
         """从 CDP 响应中提取 value，字符串自动 json.loads"""

@@ -126,6 +126,7 @@ src.ai.* 不得 import server.*；API 层在 server.app 里调用它们
 | `src/js/zhaopin_chat_read.js` | 聊天页只读：输入框、最近消息、发送按钮 |
 | `src/utils/audit.py` | 不可逆动作留痕，一行一条 JSON |
 | `src/js/fill_greeting.js` | 把 `__TEXT__` 写进最后一个可见输入框（只填不发） |
+| `src/js/open_conv.js` | 聊天页定位会话行：区分「不在聊天页 / 列表还没加载 / 没匹配」 |
 | `src/ai/__main__.py` | CLI：`screen` / `dispatch` / `apply-check` |
 
 ## 采集后自动执行
@@ -156,6 +157,14 @@ src.ai.* 不得 import server.*；API 层在 server.app 里调用它们
 
 - **点「立即沟通」本身就是一次沟通**：对方招聘者会收到通知，有些人还挂着自动回复
   按学历 / 年限先筛一遍（实测收到过「不好意思，不太合适哦」）。不存在"只填不发就不算联系"。
+- **窗口被挡住时点击会被浏览器丢掉**：浏览器窗口不在前台 → 页面 `visibilityState=hidden` →
+  `native_click` 的 CDP 鼠标事件不送达、也不报错，页面还停在详情页。所以 `dispatch` 必须
+  验证「点击后真的到了聊天页」：没到就重切前台重试（`CHAT_ATTEMPTS`），还不到就如实记
+  「点「立即沟通」后没跳到聊天页」并中止（连败 `MAX_SAME_FAIL_STREAK` 条）。
+  绝不要在这时去会话列表里找会话——那会报出误导性的「会话列表为空」（2026-12-29 的 22 次假失败）。
+- **聊天页的会话列表是异步渲染的**：`readyState=complete` 之后 1~2s 才有 `li`，`open_conv.js`
+  的「会话列表还没加载出来」由 `open_conversation` 轮询等待；hints 匹配不上时**不许退回第一条**，
+  那是别人的会话。没跳转成功时也绝不能在详情页上调 `open_conversation`。
 - **securityId 会随页面加载失效**：`dispatch` 一律用 `encrypt_job_id` 拼详情页 URL，不依赖列表卡片。
 - **点沟通可能开新标签**：点完要按 URL 含 `chat` 找 `type=page` 的标签重连，`shared_worker` 必须排除。
 - **聊天输入框是 contenteditable，不是 textarea**：判断"输入框就绪"必须同时查 `textarea` 和 `[contenteditable="true"]` 且尺寸 > 40×8；只查 textarea 会把搜索结果页的隐藏输入框当成聊天框。

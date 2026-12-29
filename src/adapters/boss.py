@@ -27,27 +27,6 @@ from src.utils import chat_input
 SEARCH_BASE = "https://www.zhipin.com/web/geek/jobs"
 CHAT_URL = "https://www.zhipin.com/web/geek/chat"
 
-# 在聊天页点开会话：li.click() 触发不了 Vue 的选择逻辑，只负责定位坐标。
-_OPEN_CONV_JS = r"""
-(() => {
-  const rows = Array.from(document.querySelectorAll('.user-list-content ul li'));
-  if (!rows.length) return JSON.stringify({ ok: false, reason: '会话列表为空' });
-  const hints = __HINTS__;
-  const norm = el => (el.innerText || '').replace(/\s+/g, ' ');
-  const hit = rows.find(r => hints.some(h => h && norm(r).includes(h)));
-  const target = hit || rows[0];
-  target.scrollIntoView({ block: 'center' });
-  const r = target.getBoundingClientRect();
-  if (r.width < 20 || r.height < 10) return JSON.stringify({ ok: false, reason: '会话条目不可见' });
-  return JSON.stringify({
-    ok: true, matched: !!hit,
-    x: Math.round(r.left + r.width / 2),
-    y: Math.round(r.top + r.height / 2),
-    text: norm(target).slice(0, 60),
-  });
-})()
-"""
-
 # 点击卡片的本地等待，默认值与 browser_behavior.click_job 的历史默认值一致；
 # 引擎按速度档位覆盖。
 DEFAULT_CLICK_TIMING = {"scroll_wait_ms": 600, "click_delay_ms": 300, "click_settle_s": 0.5}
@@ -656,27 +635,40 @@ class BossAdapter:
         except Exception as exc:
             return {"ok": False, "reason": str(exc)}
 
-    def open_conversation(self, hints: list[str] | None = None, timeout: float = 12.0) -> dict:
+    def open_conversation(self, hints: list[str] | None = None, timeout: float = 12.0,
+                          wait_list: float = 8.0) -> dict:
         """在聊天页点开会话，等输入框变成可见。
 
         li.click() 触发不了 Vue 的选择逻辑（实测点击后仍无选中态），
-        必须用 CDP 设备级鼠标事件点坐标。新会话排在最前，优先按公司 /
-        招聘者名字匹配，匹配不到退回第一条。
+        必须用 CDP 设备级鼠标事件点坐标。会话列表是异步拉的（实测页面
+        readyState=complete 之后 1~2s 才有 li），所以先**轮询等列表**再定位，
+        不能一次查不到就判死刑。带 hints 时只点匹配上的那条：没匹配上宁可不点，
+        也别把招呼语填进别人的聊天窗。
         """
         if self.page is None:
             return {"ok": False, "reason": "no_page"}
-        js = _OPEN_CONV_JS.replace("__HINTS__", json.dumps(
-            [h for h in (hints or []) if h], ensure_ascii=False))
-        try:
-            raw = self.page.get_value(self.page.evaluate(js))
-            res = json.loads(raw) if isinstance(raw, str) else (raw or {})
-        except StopError:
-            raise
-        except Exception as exc:
-            return {"ok": False, "reason": f"定位会话失败: {exc}"}
+        js = load_js("open_conv.js", {"__HINTS__": json.dumps(
+            [h for h in (hints or []) if h], ensure_ascii=False)})
+        res: dict = {}
+        deadline = time.time() + wait_list
+        while True:
+            try:
+                raw = self.page.get_value(self.page.evaluate(js))
+                res = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except StopError:
+                raise
+            except Exception as exc:
+                return {"ok": False, "reason": f"定位会话失败: {exc}"}
+            # 只有「列表还没加载出来」值得等，其余结论（不在聊天页 / 没匹配）立刻返回
+            if res.get("ok") or res.get("reason") != "会话列表还没加载出来":
+                return self._click_conversation(res, timeout)
+            if time.time() >= deadline:
+                return res
+            time.sleep(0.5)
+
+    def _click_conversation(self, res: dict, timeout: float) -> dict:
         if not res.get("ok"):
             return res
-
         # 会话定位是只读 JS，放在锁外；切前台 + 坐标点击循环会抢焦点。
         with foreground():
             self.page.bring_to_front()

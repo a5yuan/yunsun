@@ -37,6 +37,14 @@ def _ts() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
+# 点「立即沟通」后等不到聊天页时的重试次数（窗口被挡住时点击会被浏览器丢掉，
+# 重新切前台再点通常就通了）。
+CHAT_ATTEMPTS = 2
+
+# 同一种失败连续这么多条就中止本轮：连着失败说明是环境/页面问题，不是运气。
+MAX_SAME_FAIL_STREAK = 5
+
+
 class DispatchError(Exception):
     pass
 
@@ -144,6 +152,24 @@ def _blur_input(bm) -> None:
     chat_input.blur(bm)
 
 
+def ensure_foreground(bm, log=None) -> bool:
+    """把 BOSS 窗口真正切到前台，返回是否成功。
+
+    窗口被别的窗口挡住时 Chromium 把页面标成 hidden，CDP 的合成鼠标点击会被
+    直接丢掉（页面收不到 click、也没有任何报错）——「点了立即沟通没反应」的
+    头号原因。所以每次点击前都要求窗口真的在前台，别只看 CDP 命令有没有回应。
+    """
+    ok = False
+    try:
+        with foreground():
+            ok = bool(bm.bring_to_front())
+    except Exception as exc:  # noqa: BLE001
+        _dt("foreground", "切前台失败", {"error": f"{type(exc).__name__}: {exc}"})
+    if not ok and log:
+        log("     [!] 浏览器窗口没切到前台（这时的坐标点击会被浏览器丢掉）")
+    return ok
+
+
 def _connect_one(browser_type: str, platform: str | None = None) -> BrowserManager:
     cfg = get_config(browser_type, platform=platform)
     bm = BrowserManager(config=cfg)
@@ -242,6 +268,25 @@ def dispatch(items: list, browser_type: str = "chrome", gap=None,
     adapter = BossAdapter(bm)
     if not _ensure_page(bm):
         log("[!] 找不到可复用的 BOSS 标签页")
+
+    # 同一种失败连着来，说明不是偶发：别把整批都点完再回头看。
+    fail_streak = {"reason": "", "n": 0}
+
+    def _fail(it, eid: str, started: float, reason: str) -> None:
+        """记一条真失败：统计 + 计划回写 + 事件流（以前只在计划里留一句没有时间的话）。"""
+        stats["failed"] += 1
+        at = datetime.now().isoformat(timespec="seconds")
+        stats["outcomes"].append({"eid": eid, "ok": False, "reason": reason, "at": at})
+        events.record("apply", event_platform, job_id=eid,
+                      company=it.get("company") or "", title=it.get("title") or "",
+                      status="skipped", reason=reason,
+                      duration_ms=int((time.perf_counter() - started) * 1000), ok=False)
+        log(f"     {_ts()} [-] {reason}")
+        if reason == fail_streak["reason"]:
+            fail_streak["n"] += 1
+        else:
+            fail_streak.update(reason=reason, n=1)
+
     try:
         for i, it in enumerate(todo, 1):
             title = (it.get("title") or "?")[:20]
@@ -285,17 +330,33 @@ def dispatch(items: list, browser_type: str = "chrome", gap=None,
                 else:
                     log(f"     [.] 招聘者 {days} 天内活跃过")
 
-            chat = adapter.open_chat(eid)
-            # 点中按钮后页面会整页跳到聊天页（旧 WS 失效），必须先等/重连
-            if not wait_chat_page(bm):
-                if not chat.get("ok"):
-                    stats["failed"] += 1
-                    stats["outcomes"].append({"eid": eid, "ok": False,
-                                              "reason": f"没点到「立即沟通」: {chat.get('reason')}"})
-                    log(f"     [-] 没点到「立即沟通」: {chat.get('reason')}")
-                    time.sleep(random.uniform(*gap))
+            # 点「立即沟通」= 一次坐标点击，结果必须验证：跳到聊天页才算成。
+            # 窗口被挡住时点击会被浏览器静默丢掉 → 重切前台再点，最多 CHAT_ATTEMPTS 次。
+            chat: dict = {}
+            on_chat = False
+            for attempt in range(1, CHAT_ATTEMPTS + 1):
+                chat = adapter.open_chat(eid)
+                # 点中按钮后页面会整页跳到聊天页（旧 WS 失效），必须先等/重连
+                if chat.get("ok") and wait_chat_page(bm, timeout=6.0):
+                    on_chat = True
+                    break
+                if attempt < CHAT_ATTEMPTS:
+                    log(f"     [!] 点完没跳到聊天页（第 {attempt} 次）：{chat.get('text') or chat.get('reason')}，"
+                        f"重新切前台后再点")
+                    ensure_foreground(bm, log)
+                    if eid:
+                        goto(bm, url)
                     continue
-                log("     [!] 没跳到聊天页，尝试直接用当前页")
+            if not on_chat:
+                reason = (f"没点到「立即沟通」: {chat.get('reason')}" if not chat.get("ok")
+                          else "点「立即沟通」后没跳到聊天页（浏览器窗口被挡住时点击会被丢掉）")
+                _fail(it, eid, started, reason)
+                time.sleep(random.uniform(*gap))
+                if fail_streak["n"] >= MAX_SAME_FAIL_STREAK:
+                    log(f"[!] 连续 {fail_streak['n']} 条同样的失败，本轮中止（剩下的仍是 todo，"
+                        f"排查后再跑）。原因: {fail_streak['reason']}")
+                    break
+                continue
 
             # 点完「立即沟通」后会话一般会自己打开；输入框可能是 textarea 也可能是 contenteditable
             ready = False
@@ -322,22 +383,21 @@ def dispatch(items: list, browser_type: str = "chrome", gap=None,
                 else:
                     log("     [-] 超时，没等到会话打开")
             if not conv.get("ok") or not conv.get("input_ready"):
-                stats["failed"] += 1
-                stats["outcomes"].append({"eid": eid, "ok": False,
-                                          "reason": f"打不开会话: {conv.get('reason')}"})
-                log(f"     [-] 打不开会话: {conv.get('reason')}")
+                _fail(it, eid, started, f"打不开会话: {conv.get('reason') or '输入框没出现'}")
                 time.sleep(random.uniform(*gap))
+                if fail_streak["n"] >= MAX_SAME_FAIL_STREAK:
+                    log(f"[!] 连续 {fail_streak['n']} 条同样的失败，本轮中止（剩下的仍是 todo，"
+                        f"排查后再跑）。原因: {fail_streak['reason']}")
+                    break
                 continue
             log(f"     [.] 会话: {conv.get('text', '')[:28]}")
 
             filled = adapter.fill_greeting(it["greeting"])
             if not filled.get("ok"):
-                stats["failed"] += 1
-                stats["outcomes"].append({"eid": eid, "ok": False,
-                                          "reason": f"填写失败: {filled.get('reason')}"})
-                log(f"     [-] 填写失败: {filled.get('reason')}")
+                _fail(it, eid, started, f"填写失败: {filled.get('reason')}")
             else:
                 stats["ok"] += 1
+                fail_streak["n"] = 0
                 stats["outcomes"].append({"eid": eid, "ok": True, "reason": "",
                                           "at": datetime.now().isoformat(timespec="seconds")})
                 _blur_input(bm)                              # 失焦才会触发草稿保存

@@ -89,8 +89,8 @@ def apply_outcomes(plan: dict, stats: dict) -> int:
             continue
         it["dispatch"] = "done" if o.get("ok") else "failed"
         it["dispatch_at"] = o.get("at") or ""
-        if o.get("reason"):
-            it["dispatch_note"] = o["reason"][:120]
+        # 成功的把旧失败原因清掉：失败重试成功后还挂着「打不开会话」是假记录。
+        it["dispatch_note"] = (o.get("reason") or "")[:120]
         n += 1
     return n
 

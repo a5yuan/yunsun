@@ -43,15 +43,18 @@ class TestHintsFollowPlatform(unittest.TestCase):
 class TestNoRandomGrab(unittest.TestCase):
     """没有匹配窗口时不能抢任何一个：抢错窗口会让坐标点击落到别的平台。"""
 
-    def _fake_user32(self, titles):
+    OTHER = 999   # 「当前在前台的是别的窗口」
+
+    def _fake_user32(self, titles, *, set_foreground_works=True, foreground=None):
+        """假 user32：``set_foreground_works=False`` 模拟 Windows 的前台锁定
+        （SetForegroundWindow 静默失败，窗口还在后面 → 页面 hidden）。"""
         user32 = mock.Mock()
         user32.IsWindowVisible.return_value = True
         user32.IsIconic.return_value = False
         windows = {100 + i: t for i, t in enumerate(titles)}
-        state = {"cb": None}
+        fg = {"hwnd": self.OTHER if foreground is None else foreground}
 
         def enum_windows(cb, lparam):
-            state["cb"] = cb
             for hwnd in windows:
                 if not cb(hwnd, lparam):
                     break
@@ -61,24 +64,75 @@ class TestNoRandomGrab(unittest.TestCase):
         user32.GetWindowTextLengthW.side_effect = lambda hwnd: len(windows[hwnd])
         user32.GetWindowTextW.side_effect = (
             lambda hwnd, buf, n: setattr(buf, "value", windows[hwnd]))
+        user32.GetForegroundWindow.side_effect = lambda: fg["hwnd"]
+
+        if set_foreground_works:
+            def set_fg(hwnd):
+                # 仅当窗口没被最小化时 SetForegroundWindow 才生效（还原之后才成）
+                if not user32.IsIconic(hwnd):
+                    fg["hwnd"] = hwnd
+                return True
+
+            user32.SetForegroundWindow.side_effect = set_fg
+        else:
+            user32.SetForegroundWindow.side_effect = lambda hwnd: False
         return user32
+
+    def _focus(self, user32, platform="xhs"):
+        with mock.patch.object(window, "_user32", user32):
+            return window.focus_chrome_window(window.window_hints(platform))
 
     def test_no_matching_window_returns_false_and_does_not_focus(self):
         user32 = self._fake_user32(["BOSS直聘 - Google Chrome", "微信"])
-        with mock.patch.object(window, "_user32", user32):
-            ok = window.focus_chrome_window(window.window_hints("xhs"))
-        self.assertFalse(ok)
+        self.assertFalse(self._focus(user32))
         user32.SetForegroundWindow.assert_not_called()
         user32.ShowWindow.assert_not_called()
 
     def test_matching_window_is_focused(self):
         user32 = self._fake_user32(["BOSS直聘 - Google Chrome", "小红书 - Google Chrome"])
-        with mock.patch.object(window, "_user32", user32):
-            ok = window.focus_chrome_window(window.window_hints("xhs"))
-        self.assertTrue(ok)
+        self.assertTrue(self._focus(user32))
         user32.SetForegroundWindow.assert_called_once_with(101)
-        # 非最小化窗口不调 SW_RESTORE，否则最大化窗口会缩回去
+        # 一次就成了，不需要再折腾窗口（不最小化、不还原）
         user32.ShowWindow.assert_not_called()
+
+    def test_already_foreground_returns_true_without_any_call(self):
+        user32 = self._fake_user32(["小红书 - Google Chrome"], foreground=100)
+        self.assertTrue(self._focus(user32))
+        user32.SetForegroundWindow.assert_not_called()
+        user32.ShowWindow.assert_not_called()
+
+    def test_falls_back_to_minimize_restore_when_setforeground_is_blocked(self):
+        """前台锁定下 SetForegroundWindow 静默失败：必须靠「最小化→还原」把窗口
+        真正激活，否则页面还是 hidden、坐标点击会被浏览器丢掉。"""
+        user32 = self._fake_user32(
+            ["BOSS直聘 - Google Chrome", "小红书 - Google Chrome"],
+            set_foreground_works=False,
+        )
+        # 模拟：只有 ShowWindow(SW_RESTORE) 真的把它还原后，SetForegroundWindow 才生效
+        restored = {"hwnd": None}
+
+        def show_window(hwnd, cmd):
+            if cmd == window.SW_RESTORE:
+                restored["hwnd"] = hwnd
+                user32.IsIconic.return_value = False
+                fg["hwnd"] = hwnd   # 还原动作让系统激活该窗口（实测如此）
+            elif cmd == window.SW_MINIMIZE:
+                user32.IsIconic.return_value = True
+            return True
+
+        fg = {"hwnd": self.OTHER}
+        user32.GetForegroundWindow.side_effect = lambda: fg["hwnd"]
+        user32.ShowWindow.side_effect = show_window
+
+        self.assertTrue(self._focus(user32))
+        cmds = [c.args[1] for c in user32.ShowWindow.call_args_list]
+        self.assertEqual(cmds, [window.SW_MINIMIZE, window.SW_RESTORE])
+
+    def test_returns_false_when_window_can_not_be_activated(self):
+        """怎么都到不了前台时返回 False，调用方才能知道「这时的点击靠不住」。"""
+        user32 = self._fake_user32(["BOSS直聘 - Google Chrome"], set_foreground_works=False)
+        user32.GetForegroundWindow.return_value = self.OTHER
+        self.assertFalse(self._focus(user32, "boss"))
 
 
 if __name__ == "__main__":
