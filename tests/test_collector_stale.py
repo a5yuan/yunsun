@@ -133,7 +133,8 @@ class TestCollectorBottomTermination(unittest.TestCase):
         self.fake_platform = fake_platform
 
     def _run(self, list_jobs_side_effect, reload_side_effect,
-             wait_results_side_effect=None, salary_min=5, salary_max=10):
+             wait_results_side_effect=None, salary_min=5, salary_max=10,
+             count=3, scroll_side_effect=None):
         ctrl = RecordingController()
         adapter_cls = self.fake_platform.FakePlatformAdapter
         with tempfile.TemporaryDirectory() as out_dir, contextlib.ExitStack() as stack:
@@ -150,8 +151,11 @@ class TestCollectorBottomTermination(unittest.TestCase):
             if wait_results_side_effect is not None:
                 stack.enter_context(mock.patch.object(adapter_cls, "wait_results",
                                                      side_effect=wait_results_side_effect))
+            if scroll_side_effect is not None:
+                stack.enter_context(mock.patch.object(adapter_cls, "scroll_list",
+                                                     side_effect=scroll_side_effect))
             result = collector.run_collection(
-                count=3, site="fake", query="python", keyword_search=True,
+                count=count, site="fake", query="python", keyword_search=True,
                 tag="stale", speed="fast", controller=ctrl,
                 salary_min=salary_min, salary_max=salary_max,
             )
@@ -264,6 +268,69 @@ class TestCollectorBottomTermination(unittest.TestCase):
         self.assertEqual(result["reason"], "bottom")
         self.assertTrue(any("数据工程师" in line for line in ctrl.logs), ctrl.logs)
         self.assertTrue(any("刷新后列表有变化" in line for line in ctrl.logs), ctrl.logs)
+
+    def test_reload_with_only_processed_jobs_ends_at_bottom(self):
+        """刷新后列表首尾变了、但全是处理过的岗位 → 仍是到底，不再空等一轮刷新。
+
+        实际线上就出现过：刷新回来的 15 张卡排序/securityId 变了，指纹比对
+        判成「有变化」，白等两轮再刷一次。
+        """
+        reload_calls = []
+        state = {"reloaded": False}
+
+        def list_jobs_side_effect():
+            job_ids = ["fake-2"] if state["reloaded"] else ["fake-1", "fake-2"]
+            return _list_result(job_ids)
+
+        def reload_side_effect():
+            reload_calls.append(1)
+            state["reloaded"] = True
+            return {"ok": True, "reason": ""}
+
+        result, ctrl = self._run(list_jobs_side_effect, reload_side_effect)
+
+        self.assertEqual(result["reason"], "bottom")
+        self.assertEqual(len(reload_calls), 1)
+        self.assertEqual(result["success"], 0)
+        self.assertTrue(any("没有未处理过的岗位" in line for line in ctrl.logs), ctrl.logs)
+
+    def test_scroll_loading_next_page_reaches_target(self):
+        """滚到底能带来下一页卡片时，采集必须采到目标条数而不是停在第一页。"""
+        pages = [["fake-1"], ["fake-2"]]
+        state = {"page": 0}
+
+        def list_jobs_side_effect():
+            return _list_result(pages[state["page"]])
+
+        def scroll_side_effect():
+            if state["page"] + 1 < len(pages):
+                state["page"] += 1
+            return {"ok": True, "reason": "", "at_bottom": True}
+
+        result, ctrl = self._run(
+            list_jobs_side_effect, lambda: {"ok": True, "reason": ""},
+            salary_min=None, salary_max=None, count=2,
+            scroll_side_effect=scroll_side_effect,
+        )
+
+        self.assertEqual(result["reason"], "target")
+        self.assertEqual(result["success"], 2)
+        self.assertTrue(any("滚动加载更多" in line for line in ctrl.logs), ctrl.logs)
+
+    def test_scroll_not_reaching_bottom_is_logged(self):
+        """滚动没到底时留痕：别让「滚不动」被当成「列表已经到底」。"""
+        result, ctrl = self._run(
+            _repeating_jobs(["fake-1", "fake-2"]),
+            lambda: {"ok": True, "reason": ""},
+            scroll_side_effect=lambda: {
+                "ok": True, "reason": "", "scroller": "window",
+                "at_bottom": False, "scroll_top": 1100, "max_top": 1834, "cards": 15,
+            },
+        )
+
+        self.assertEqual(result["reason"], "bottom")
+        self.assertTrue(any("未滚到列表底部" in line for line in ctrl.logs), ctrl.logs)
+        self.assertTrue(any("1100" in line and "1834" in line for line in ctrl.logs), ctrl.logs)
 
 
 if __name__ == "__main__":

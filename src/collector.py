@@ -857,13 +857,19 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
                     _goto_search(browser, adapter, criteria, ctrl)
                 continue
 
-        # 刷新后的第一轮：列表首尾没变就判定到底，不必再空等两轮。
-        # 放在空列表处理之后，滚动恢复 / 手动滚动路径同样覆盖。
+        # 刷新后的第一轮：刷新拿回来的列表里没有「没处理过的岗位」就判定到底，
+        # 不必再空等两轮。放在空列表处理之后，滚动恢复 / 手动滚动路径同样覆盖。
         if pending_reload_fp is not None and jobs:
             if _list_fingerprint(jobs) == pending_reload_fp:
                 bottom_reached = True
                 ctrl.log(
                     f"   [*] 刷新后列表未变化（{len(jobs)} 张，首尾相同），判定列表已到底"
+                )
+                break
+            if all(_card_uid(card) in processed_sids for card in jobs):
+                bottom_reached = True
+                ctrl.log(
+                    f"   [*] 刷新后列表没有未处理过的岗位（{len(jobs)} 张），判定列表已到底"
                 )
                 break
             pending_reload_fp = None
@@ -1142,9 +1148,17 @@ def run_collection(count=20, safe_mode=True, fast=False, new_chrome=False,
         if success_count == prev_success_count and not ctrl.should_stop():
             _dt("H4", "run_collection", "scroll_for_more_start", {"success": success_count, "prev": prev_success_count})
             ctrl.log("   [*] 本批已处理完，滚动加载更多 ...")
-            adapter.scroll_list()
+            scroll_info = adapter.scroll_list() or {}
+            # 滚动没到列表底部时，下一页的懒加载不会触发（列表首屏只渲染一页）：
+            # 把位置留在日志里，免得「滚不动」被当成「已经到底」。
+            if scroll_info.get("ok") and scroll_info.get("at_bottom") is False:
+                ctrl.log(
+                    f"   [!] 未滚到列表底部: scrollTop={scroll_info.get('scroll_top')} "
+                    f"/ max={scroll_info.get('max_top')} (滚动容器={scroll_info.get('scroller')})"
+                )
             _interruptible_sleep(ctrl, 2)
-            _dt("H4", "run_collection", "scroll_for_more_done", {})
+            _dt("H4", "run_collection", "scroll_for_more_done",
+                {k: scroll_info.get(k) for k in ("scroller", "at_bottom", "scroll_top", "max_top", "cards")})
 
     # ===== Step 5: 总结 =====
     stopped = ctrl.should_stop()

@@ -189,19 +189,38 @@ class BossAdapter:
             return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
 
     def scroll_list(self) -> dict:
-        """向下滚动列表，触发懒加载。
+        """把列表滚到底，触发懒加载（下一页 = 滚到列表底部）。
 
-        滚动脚本内部会异步发 XHR，不等 Promise；0.5s 是给懒加载触发留的
-        结算时间，属于平台行为，不放进引擎的 humanize 节奏。
+        滚动脚本同步把真实滚动容器推到最底，并返回滚动证据（前后位置 /
+        是否到底 / 卡片数）。0.5s 是给懒加载请求留的结算时间，属于平台
+        行为，不放进引擎的 humanize 节奏。
         """
         if self.page is None:
             return {"ok": False, "reason": "no_page"}
         _dt("H4", "scroll_list", "start")
         try:
             result = self.page.evaluate(load_js("scroll_list.js"), await_promise=False)
-            self.page.get_value(result)
+            raw = self.page.get_value(result)
+            info = {}
+            if isinstance(raw, str):
+                try:
+                    info = json.loads(raw or "{}")
+                except ValueError:
+                    info = {}
+            elif isinstance(raw, dict):
+                info = raw
             time.sleep(0.5)
-            return {"ok": True, "reason": ""}
+            out = {"ok": bool(info.get("ok", True)), "reason": info.get("reason", "")}
+            if info:
+                out.update({
+                    "scroller": info.get("scroller"),
+                    "at_bottom": bool(info.get("atBottom")),
+                    "scroll_top": info.get("after"),
+                    "max_top": info.get("maxTop"),
+                    "cards": info.get("cards"),
+                })
+            _dt("H4", "scroll_list", "done", out)
+            return out
         except StopError:
             raise
         except Exception as exc:

@@ -18,7 +18,7 @@
 - **薪资 `****` 或为空触发熔断**：暂停并等用户处理登录 / 刷新，不写入坏数据。
 - **关键词路线必须有 query**；关闭关键词搜索时 `query` 被清空，走手动路线。
 - **失败不静默**：读详情失败计入 `fail_count`，继续下一条；不因单条失败退出整轮。
-- **列表到底必须收敛**：一张卡片只要进入 `processed_sids` 就算处理过（被薪资 / 重复 / 离线跳过也算）；连续 2 轮没有新卡片触发 `adapter.reload()`，刷新后只等 `RELOAD_WAIT_TIMEOUT`（5s，不用适配器默认的 14s）就比对列表指纹（卡片数 + 首尾稳定 ID）。首尾没变立即判定到底正常结束，有变化则继续提取；最多刷新 2 次，仍无新数据同样判定到底，不空转。
+- **列表到底必须收敛**：一张卡片只要进入 `processed_sids` 就算处理过（被薪资 / 重复 / 离线跳过也算）；「到底」的前置是 `adapter.scroll_list()` 真的把列表滚到底（懒加载分页的平台才拿得到下一页，见「BOSS 直聘」）。连续 2 轮没有新卡片触发 `adapter.reload()`，刷新后只等 `RELOAD_WAIT_TIMEOUT`（5s，不用适配器默认的 14s）就比对列表指纹（卡片数 + 首尾稳定 ID）。首尾没变、或刷新回来的列表全是处理过的岗位，都立即判定到底正常结束，有未处理岗位则继续提取；最多刷新 2 次，仍无新数据同样判定到底，不空转。
 - **公司离线不采集**：点击卡片 / 读详情之前先读公司行 `a.boss-info`，公司不在线直接跳过；在线状态读不出时按未知放行，照常采集。
 - **速度档位只改本地等待**：`slow / normal / fast` 只影响点击后的延时、详情滚动和间隔休息，不改变读取方式、不增加任何请求。`speed` 显式传入时优先于 `safe_mode` / `fast`。
 
@@ -67,7 +67,7 @@ src.collector → server.tracer（仅函数内延迟 import）
 | 身份 | `site` / `display_name` | 字符串 | 适配器 |
 | 选页 | `owns_url(url)` / `pick_target(targets)` | bool / `Tab \| None` | 适配器过滤归属并打分；传输层 `list_pages` 只拉 `/json` |
 | 站点入口 | `home_url()` / `login_url()` / `reload()` | URL / `{ok, reason}` | 适配器 |
-| 滚动 | `scroll_list()` / `scroll_detail()` / `scroll_position()` | `{ok}` / `{ok}` / `{scrollTop}` | 适配器执行，引擎决定何时调用 |
+| 滚动 | `scroll_list()` / `scroll_detail()` / `scroll_position()` | `{ok, at_bottom?}` / `{ok}` / `{scrollTop}` | 适配器执行，引擎决定何时调用；`at_bottom` 可选，表示这次是否真的滚到了列表底部（没有就只靠 `{ok}`） |
 | 登录 | `probe_login()` | `{state, source}`，`state` 为 `in/login/unknown` | 适配器探测，引擎决定重试/扫码循环 |
 | 检索 | `search_url(criteria)` / `matches_criteria(url, criteria)` | URL / bool | 适配器 |
 | 等待 | `wait_results(timeout)` | `{ok, state, reason}`，`state` 为 `ready/login/timeout` | 适配器等待，引擎决定重连/重新导航 |
@@ -100,6 +100,12 @@ src.collector → server.tracer（仅函数内延迟 import）
 - **在线标记的 `<!---->`**：公司离线时 `.boss-logo` 里的在线图标渲染成 Vue 注释节点 `<!---->`，DOM 里根本没有 `.boss-online-icon`。因此"图标不存在 + `row_text_len > 0`"才是离线；`row_text_len == 0` 说明公司行还没渲染出来，一律归 `unknown` 放行，不当作离线。
 - **在线探针按轮缓存**：引擎每轮在在线门禁前按批（最多 `BATCH_PROBE_SIZE=40`）调用可选的 `probe_online_batch`，结果只在本轮缓存；适配器没有该方法、批量调用异常或返回空字典时，本轮剩余卡片改回逐卡 `probe_online`，三态判定、计数与证据都不变。
 - **速度档位**：`slow` 沿用原安全模式节奏（Vue 滚动等待 600ms、DOM 点击延迟 300ms、点后 0.5s，平均约 4.7s/条，每 12 条休息 8~18s）；`normal` 450/200/0.3s，平均约 2.2s/条、每 25 条休息 4~8s；`fast` 250/100/0.1s，条间 0.3~0.8s、不滚动详情、不休息。改档位只改 `SPEED_PROFILES`，不要在 collector 里散落魔法数字。
+
+### BOSS 直聘（`site="boss"`）
+
+- **列表分页 = 滚到列表底部才加载下一页（首屏只有 15 张）**：搜索页（`/web/geek/jobs`）首屏渲染 15 张卡，滚动接近底部时页面自己发 `search/joblist.json` 取下一页，卡片追加进同一个列表（`extract_list.js` 一次能读到 15/30/45… 全量）。滚动容器是文档滚动元素（老选择器 `.search-job-result` / `.job-list-box` 2026-12 已不在页面上），卡片有可滚祖先时才该滚那个祖先。**不能用 `scrollBy({behavior:'smooth'})` 分小步滚**：每次 smooth 动画都会打断上一次，位移互相抵消——2434px 的文档只推进到 ~1100px（底部在 1834px），懒加载永不触发，50 条目标只采到 13 条（2026-12-29 实测，日志特征 `本轮没有新岗位` → `滚动加载更多` → 刷新 2 次仍无新岗位）。现在同步分步直接设 `scrollTop`，一次到底，并返回 `{ok, scroller, before, after, maxTop, atBottom, cards}`。
+- **`scroll_list()` 的滚动证据进日志**：`at_bottom` 为假（浏览器没执行滚动 / 页面结构变了）时引擎打 `[!] 未滚到列表底部: scrollTop=… / max=…`，别让「滚不动」被当成「已经到底」。守卫：`tests/js/scroll_list.test.mjs`。
+- **刷新后「列表有变化」的假阳性**：`location.reload()` 回到第 1 页（15 张），排序 / securityId 与刷新前不同，指纹会判成「有变化」。到底的判断看「刷新回来的列表里还有没有没处理过的岗位」——全是处理过的就直接判定到底，不再白等一轮刷新（`刷新后列表没有未处理过的岗位`）。
 
 ### 智联招聘（`site="zhaopin"`）
 
