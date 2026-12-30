@@ -138,5 +138,51 @@ class TestScreenBudget(unittest.TestCase):
                                 "900 会被思考吃光（实测 out=900/900）")
 
 
+class TestMalformedJsonRetry(unittest.TestCase):
+    """2026-12-30 10:01：一条岗位「JSON 解析失败: Expecting ',' delimiter」。
+
+    括号闭合、finish_reason=stop，不是思考吃光预算——原样再问一次就好。
+    和「根本没给 JSON」区分：那种重试也是白花钱。
+    """
+
+    def setUp(self):
+        p = mock.patch("src.storage.events.record", lambda *a, **kw: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def client(self):
+        return LLMClient("http://llm.invalid/v1", api_key="k", model="reasoner")
+
+    def test_malformed_json_is_retried_once(self):
+        bad = _payload('{"score": 66, "verdict" "maybe"}', "stop")
+        good = _payload('{"score": 66, "verdict": "maybe"}', "stop")
+        with mock.patch("src.ai.client.requests.post",
+                        side_effect=[_resp(bad), _resp(good)]) as post:
+            out = self.client().chat_json([{"role": "user", "content": "hi"}], max_tokens=900)
+        self.assertEqual(out["score"], 66)
+        self.assertEqual(post.call_count, 2)
+        second = post.call_args_list[1].kwargs["json"]
+        self.assertEqual(second["max_tokens"], 900, "语法错不是额度问题，不要加预算")
+
+    def test_malformed_json_twice_still_raises(self):
+        from src.ai.client import LLMError
+
+        bad = _payload('{"score": 66, "verdict" "maybe"}', "stop")
+        with mock.patch("src.ai.client.requests.post",
+                        side_effect=[_resp(bad), _resp(bad)]) as post:
+            with self.assertRaises(LLMError) as ctx:
+                self.client().chat_json([{"role": "user", "content": "hi"}], max_tokens=900)
+        self.assertEqual(post.call_count, 2, "只重试一次，不能无限重问")
+        self.assertIn("JSON 解析失败", str(ctx.exception))
+
+    def test_no_json_at_all_is_not_retried(self):
+        """模型根本没给 JSON：重试也是白花钱（和截断/语法错不是一类）。"""
+        plain = _payload("我觉得这个岗位还行", "stop")
+        with mock.patch("src.ai.client.requests.post", return_value=_resp(plain)) as post:
+            with self.assertRaises(Exception):
+                self.client().chat_json([{"role": "user", "content": "hi"}], max_tokens=900)
+        self.assertEqual(post.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

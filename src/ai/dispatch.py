@@ -49,6 +49,10 @@ class DispatchError(Exception):
     pass
 
 
+class _NoBrowserError(DispatchError):
+    """端口上没有可连的浏览器（没启动 / 被关了 / 崩了）。"""
+
+
 def _wait_ready(bm, timeout: float = 15.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -174,7 +178,7 @@ def _connect_one(browser_type: str, platform: str | None = None) -> BrowserManag
     cfg = get_config(browser_type, platform=platform)
     bm = BrowserManager(config=cfg)
     if not bm.try_connect_existing():
-        raise DispatchError(f"没有可连接的 {browser_type}")
+        raise _NoBrowserError(f"没有可连接的 {browser_type}")
     page = BossAdapter().pick_target(bm.list_pages())
     if not page:
         raise DispatchError(f"{browser_type} 里没有 zhipin.com 页面")
@@ -183,15 +187,62 @@ def _connect_one(browser_type: str, platform: str | None = None) -> BrowserManag
     return bm
 
 
-def open_browser(browser_type: str = "chrome", platform: str | None = None) -> BrowserManager:
-    """连已启动的浏览器。采集用哪个浏览器不确定时，两个都试一遍。"""
+def _launch_one(browser_type: str, platform: str | None = None,
+                wait_page: float = 12.0) -> BrowserManager:
+    """按已保存的登录态拉起一个浏览器，再连上它。
+
+    采集时浏览器是常驻的，填充只负责「连」它；一旦那个浏览器被关掉或崩了，
+    以前只会报「没有可连接的浏览器」整批白跑（2026-12-30 10:02 就是这样：
+    09:59 采集完到 10:02 开始填充之间，浏览器 7064 没了，36 条全废）。
+    端口能应答只说明有浏览器，还要等本平台的标签页出现。
+    """
+    cfg = get_config(browser_type, platform=platform)
+    bm = BrowserManager(config=cfg)
+    adapter = BossAdapter()
+    if not bm.launch(adapter.home_url()):
+        raise DispatchError(f"{browser_type} 启动失败")
+    deadline = time.time() + wait_page
+    page = None
+    while time.time() < deadline:
+        page = adapter.pick_target(bm.list_pages())
+        if page:
+            break
+        time.sleep(0.5)
+    if not page:
+        raise DispatchError(f"{browser_type} 启动后没出现 zhipin.com 页面")
+    if not bm.connect_ws(page.get("webSocketDebuggerUrl", "")):
+        raise DispatchError(f"{browser_type} WebSocket 连接失败")
+    return bm
+
+
+def open_browser(browser_type: str = "chrome", platform: str | None = None,
+                 log=None) -> BrowserManager:
+    """连已启动的浏览器；真的没有浏览器时自己起一个。
+
+    采集用哪个浏览器不确定时，两个都试一遍。只有「两个端口都没浏览器」才会
+    启动新实例（浏览器在、只是没有目标页时照旧报错，不能在人家窗口旁边再开一个）。
+    """
     order = [browser_type] + [b for b in ("chrome", "edge") if b != browser_type]
     errors = []
+    missing = 0
     for bt in order:
         try:
             return _connect_one(bt, platform)
         except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, _NoBrowserError):
+                missing += 1
             errors.append(str(exc))
+    if missing == len(order):
+        if log:
+            log("[!] 没有可连接的浏览器（窗口被关掉或崩了），按登录态重新启动一个 ...")
+        for bt in order:
+            try:
+                bm = _launch_one(bt, platform)
+                if log:
+                    log(f"[+] 已重新启动 {bt}（端口 {bm.port}）")
+                return bm
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc))
     raise DispatchError(
         "没有可连接的浏览器（试过 " + " / ".join(order) + "）：" + "；".join(errors)
     )
@@ -264,7 +315,7 @@ def dispatch(items: list, browser_type: str = "chrome", gap=None,
         log("计划里没有可执行的岗位")
         return stats
 
-    bm = open_browser(browser_type, platform)
+    bm = open_browser(browser_type, platform, log=log)
     adapter = BossAdapter(bm)
     if not _ensure_page(bm):
         log("[!] 找不到可复用的 BOSS 标签页")

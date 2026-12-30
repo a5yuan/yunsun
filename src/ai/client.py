@@ -58,6 +58,15 @@ class RateLimitError(LLMError):
     """
 
 
+class MalformedJSON(LLMError):
+    """模型答了、括号也闭合了，但 JSON 内容不合法（缺逗号、串引号之类）。
+
+    这是模型偶发写歪（2026-12-30 10:01 有一条「Expecting ',' delimiter」），
+    finish_reason 是 stop，跟「思考吃光预算」不是一回事；原样再问一次通常就好。
+    和「根本没给 JSON」「返回为空」区分开：后者重试也是白花钱。
+    """
+
+
 # 429 是限流，5xx 是服务端临时故障，都值得退避重试；其余 4xx 是请求本身的问题。
 def _is_retryable_status(code: int) -> bool:
     return code == 429 or code >= 500
@@ -95,7 +104,7 @@ def extract_json(text: str) -> dict:
                 try:
                     return json.loads(text[start:i + 1])
                 except json.JSONDecodeError as exc:
-                    raise LLMError(f"JSON 解析失败: {exc}") from exc
+                    raise MalformedJSON(f"JSON 解析失败: {exc}") from exc
     raise LLMError("JSON 不完整（括号未闭合）")
 
 
@@ -231,15 +240,27 @@ class LLMClient:
         吃了一半 → 正文写了一半就被截断（JSON 括号没闭合）。
         这两种响应的 finish_reason 都是 ``"length"`` —— 此时把预算加到 3 倍
         再要一次。不是被截断的失败（模型真答了非 JSON 之类）不重试。
+
+        另一种偶发：finish_reason 是 ``"stop"``、括号闭合，但 JSON 内容语法错
+        （缺逗号之类）——原样再问一次；还是错就老实抛出去。
         """
         text = self.chat(messages, max_tokens=max_tokens, json_mode=True)
         try:
             return extract_json(text)
+        except MalformedJSON:
+            if self.last_finish_reason == "length":
+                return self._retry_bigger_json(messages, max_tokens)
+            text = self.chat(messages, max_tokens=max_tokens, json_mode=True)
+            return extract_json(text)
         except LLMError:
             if self.last_finish_reason != "length":
                 raise
-            bigger = min(max_tokens * 3, self._MAX_JSON_TOKENS)
-            if bigger <= max_tokens:
-                raise
-            text = self.chat(messages, max_tokens=bigger, json_mode=True)
-            return extract_json(text)
+            return self._retry_bigger_json(messages, max_tokens)
+
+    def _retry_bigger_json(self, messages: list, max_tokens: int) -> dict:
+        """被截断时把预算加到 3 倍再问一次（已在封顶就不白花钱）。"""
+        bigger = min(max_tokens * 3, self._MAX_JSON_TOKENS)
+        if bigger <= max_tokens:
+            raise LLMError(f"JSON 被截断且预算已封顶（{max_tokens}）")
+        text = self.chat(messages, max_tokens=bigger, json_mode=True)
+        return extract_json(text)
